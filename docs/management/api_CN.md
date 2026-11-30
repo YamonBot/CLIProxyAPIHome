@@ -24,12 +24,12 @@ Home 示例端口通常为 `8327`。显式 `-addr` 优先；未指定时，Home 
 
 ## API 版本
 
-本文以 v8 Management API 为主。`/v0/management` 继续供现有客户端使用，与 v8 共享 Home 数据库和运行时。v8 不只是替换 URL 前缀：配置请求体和部分资源路径也已改变。旧写入契约见文末 v0 迁移附录。
+本文介绍 v8 Management API。`/v0/management` 已移除，旧接口返回 `404`，不提供重定向。请按文末的路由和配置映射迁移至 `/v8/management`；配置请求体及部分资源路径也已改变，不能只替换 URL 前缀。
 
 | 接口 | 基础路径 | 契约 |
 | --- | --- | --- |
 | Management API | `/v8/management` | 配置树和 Home 管理资源。 |
-| 旧 Management API | `/v0/management` | 原有扁平配置和 provider 专用路由。 |
+| 已移除的 Management API | `/v0/management` | 已移除，请使用 v8 路由和请求体。 |
 | User API | `/user` | 基础路径及用户 token 认证保持不变，见 [User API](../user/api_CN.md)。 |
 | 插件资源 | `/v0/resource/plugins/...` | Home 返回的资源 URL 保留原路径。 |
 
@@ -43,7 +43,7 @@ Home management state 存储在 database-backed cluster repository 中。如果�
 
 ## 认证
 
-`/v8/management/*` 和 `/v0/management/*` 管理路由需要 management key。例外是 `GET/POST /v8/management/oauth/callback`：该接口通过待完成的 OAuth `state` 校验，不经过管理密钥中间件；仍受接口可用性检查约束，Management API 禁用时 v8 回调也禁用。
+`/v8/management/*` 管理路由需要 management key。例外是 `GET/POST /v8/management/oauth/callback`：该接口通过待完成的 OAuth `state` 校验，不经过管理密钥中间件；仍受接口可用性检查约束，Management API 禁用时 v8 回调也禁用。
 
 支持的请求头：
 
@@ -135,6 +135,7 @@ DB-backed handler 通常同时返回机器可读 `error` 和可读 `message`：
 | `GET` | `/billing/settings/diagnostics` |
 | `GET` | `/capabilities` |
 | `POST` | `/certificates/clients` |
+| `GET` | `/channel-group-credential-candidates` |
 | `GET` | `/channel-group-details` |
 | `POST` | `/channel-group-details` |
 | `DELETE` | `/channel-group-details/:id` |
@@ -231,6 +232,7 @@ DB-backed handler 通常同时返回机器可读 `error` 和可读 `message`：
 | `GET` | `/request-events/filter-options` |
 | `GET` | `/request-logs` |
 | `POST` | `/requests/api-call` |
+| `GET` | `/routing/antigravity/tos-pause` |
 | `POST` | `/routing/cooldown/reset` |
 | `GET` | `/routing/model-definitions/:channel` |
 | `GET` | `/server/latest-version` |
@@ -278,7 +280,7 @@ v8 配置 GET（包括子树和 YAML）读取已提交数据，不初始化生�
 }
 ```
 
-与 v0 运行时 JSON 响应不同，v8 配置树可以包含 `server`、`management` 和上游密钥内容。JSON 读取（包括子树读取）仅明确隐藏 `oauth.providers.codex.live-media-relay.ice-servers[]` 中的 `username` 和 `credential`，并非通用脱敏接口。YAML 接口包含这些 TURN 凭据。
+v8 配置树可以包含 `server`、`management` 和上游密钥内容。JSON 读取（包括子树读取）仅明确隐藏 `oauth.providers.codex.live-media-relay.ice-servers[]` 中的 `username` 和 `credential`，并非通用脱敏接口。YAML 接口包含这些 TURN 凭据。
 
 ### GET/PUT/PATCH/DELETE `/config/*path`
 
@@ -424,9 +426,11 @@ Home 在数据库和下发配置中保留兼容的
 
 `tos-pause-window` 在 Home 中默认 `0`（关闭）。省略或留空时显式下发 `"0"`，避免 CPA 节点回退到自身默认值；显式非空值保持不变。设置 `6h` 等正时长可启用；设为 `0`、`off`、`false`、`none` 或 `disabled` 可禁用。带 `ErrorInfo.reason=TOS_VIOLATION` 的 Google RPC 403 `PERMISSION_DENIED` 会在该窗口内暂停整个 Antigravity 凭证池。暂停期间 Home 仅排除 Antigravity 候选，其他提供商的已有绑定保持有效，`never` 策略下也不受影响。
 
-`oauth.settings.<provider>[]` 覆盖 OAuth 模型的 `max-context-length`，在排除规则和别名之后、前缀之前应用。匹配 `alias` 的条目优先于匹配原名 `name` 的条目。不影响 API Key 模型。
+`oauth.settings.<provider>[]` 覆盖 OAuth 模型的 `max-context-length`，在排除规则和别名之后、前缀之前应用。对于带命名空间的渠道（`copilot`、`devin`），`name` 同时支持裸目录 ID 和 provider 限定源名（例如 `gpt-5.3-codex` 或 `copilot/gpt-5.3-codex`、`swe-2` 或 `devin/swe-2`）。匹配 `alias` 的条目优先于匹配 `name` 的条目，凭据前缀副本会继承解析结果。不影响 API Key 模型。
 
 `connection-pool` 需显式启用：空块 `connection-pool: {}` 使用 CPA 默认值（`idle-conn-timeout: 300s`、`max-idle-conns-per-host: 2`）。字段为 `enabled`、`idle-conn-timeout`、`max-idle-conns-per-host`。单 Key 配置覆盖组配置；缺失或 `null` 的字段继承组值，`enabled: false` 表示该 Key 禁用。有效配置随凭证下发，Home 自身不创建连接池。
+
+八类 API Key 的 V8 回读和 YAML 导出都会保留提交时的组成员、分组连接池和单 Key 覆盖。可以区分字段缺省、`null`、`{}`、显式的 `enabled: false` 和 `max-idle-conns-per-host: 0`。旧凭据若已丢失原始分组，会保留现有表示，直到用户重新提交分组。凭据 ID、轮换后的密钥和删除状态均以数据库中的当前记录为准。
 
 `api-keys.vertex[].models[].openapi` 和 `oauth.model-alias.vertex[].openapi` 的显式 `true`/`false` 会在凭证下发时投影到 `vertex_model_openapi` 属性；未设置或 `null` 时保留 CPA 的自动路由。凭证级规则优先于 OAuth 别名规则，别名规则不影响 API Key 凭证。删除设置后，下次派发或刷新即不再携带该投影，无需重写数据库凭证。凭证执行选项格式损坏时，合成、派发或刷新会明确失败，不会静默丢弃。
 
@@ -1871,7 +1875,9 @@ OpenAI 规定未传 `service_tier` 时为 `auto`；`auto` 是 Home 的内部表�
 
 OpenRouter 时段定价表达式的每个分支均保留图片/音频、思考及缓存写入 TTL token 单价。可选 token 单价未设置时使用父桶单价，显式为零时保持免费；即使其他分支配置了同一细分维度，也不会漏计。
 
-创建服务端的不可变模型价格导入预览，支持 `source` 为 `"models.dev"`、`"openrouter"`、`"litellm"` 或 `"auto"`。服务端拉取并固定来源快照（或直接解析请求体中的可选 `catalog_json`）；客户端提供 `targets`（或设 `auto_discover: true` 自动从已有 usage 与价格规则发现模型）、匹配策略、别名、行倍率和可选的来源匹配覆盖。客户端可控的输入无效时返回 `422 invalid_import_preview`，目录拉取失败时返回 `502 models_dev_fetch_failed`，内部 preview 持久化失败时返回 `500 billing_import_preview_failed`。成功响应包含 `preview_id`、`preview_revision`、来源信息、`generated_at`、`expires_at`、明确的 `atomic: true`、行和精确汇总。
+创建服务端的不可变模型价格导入预览，支持 `source` 为 `"models.dev"`、`"openrouter"`、`"litellm"` 或 `"auto"`。服务端拉取并固定来源快照（或直接解析请求体中的可选 `catalog_json`）；客户端提供 `targets`（或设 `auto_discover: true` 合并已有用量与价格规则中的模型 ID、Copilot/Devin 静态目录以及其余可用路由按凭证解析出的计价 ID，其中包括 Devin 插件路由和旧版注册路由）、匹配策略、别名、行倍率和可选的来源匹配覆盖。客户端可控的输入无效时返回 `422 invalid_import_preview`，目录拉取失败时返回 `502 models_dev_fetch_failed`，内部 preview 持久化失败时返回 `500 billing_import_preview_failed`。成功响应包含 `preview_id`、`preview_revision`、来源信息、`generated_at`、`expires_at`、明确的 `atomic: true`、行和精确汇总。
+
+自动发现合并各来源后最多接受 10,000 个不同的目标。超出上限时，Home 会在拉取定价目录前返回 `422 import_target_limit_exceeded`，不创建预览。此时可显式提供 `targets` 分批导入。
 
 当前 preview target 只描述通配符 base 规则（`service_tier: "*"`、`min_input_tokens: 0`）；其他 target scope 会被拒绝，不会被静默改写。已匹配行会包含官方价格、倍率后的最终价格、精确的 `write_rule`、带 `revision` 的完整可选 `existing_rule` 快照，以及机器可读的原因。models.dev 上下文分段会生成不同包含式下界的通配符行；`row_multipliers` 按返回的精确 row key 生效，包含 context-band 行。cache-read 和 cache-write 价格从固定的 catalog snapshot 导入。当 cost 对象包含 input 价格但省略 `cache_read` 或 `cache_write` 时，Home 分别按 `input * 0.1` 或 `input * 1.25` 派生缺失价格；显式值（包括零）保持不变。出现不支持的价格维度、格式错误或无效的价格/分段、重复分段，或 tier 缺少 base 已配置价格维度时，整个 target 都不可应用；服务端不会导入可能低估计费的子集。
 
@@ -2006,7 +2012,7 @@ OpenRouter 时段定价表达式的每个分支均保留图片/音频、思考�
 | `/config/api-keys/claude` | `claude` |
 | `/config/api-keys/xai` | `xai` |
 | `/config/api-keys/meta` | `meta` |
-| `/config/api-keys/openai-compatibility` | 配置的兼容 provider 名称 |
+| `/config/api-keys/openai-compatibility` | `openai-compatible-<小写组名>`（例如 `openai-compatible-copilot`） |
 
 所有路径支持 `GET`、`PUT`、`PATCH` 和 `DELETE`。`GET` 直接返回分组数组。`PUT` 和 `PATCH` 都替换该家族的整个数组，不追加元素，也不按下标修改单个 key。`DELETE` 移除家族并清空其 provider-key 记录；也可提交 `[]` 清空列表。删除单个 key 时，需提交保留其他 key 及其 `id` 的完整家族列表。成功响应为 `{"status":"ok","config-version":8}`。
 
@@ -2093,6 +2099,8 @@ Gemini/Interactions 接受 API key 或非空分组 base URL。Vertex 将 `api-ke
 ### OpenAI 兼容分组
 
 `api-keys.openai-compatibility[]` 保留兼容 provider 的结构，用 `keys` 替代旧 `api-key-entries`。分组字段包括 `name`、`base-url`、`priority`、`disabled`、`prefix`、`models`、`headers`、`disable-cooling`、`request-retry`、`request-scoped-errors` 和 `support-prompt-cache-key`。每个 key 仅接受 `id` / 输入兼容 `uuid`、`api-key`、`proxy-url` 和 `weight`，不支持原生 provider 的 key 级共享字段覆盖。`keys` 为空数组时保留已有的无 key 回退凭证行为，其身份由分组 `id` 表示。
+
+配置中仍使用原组名。路由、分发和模型计费目标使用带前缀的 provider 键；已有的 `openai-compatible-` 前缀不会重复添加。空名称或保留名 `openai-compatibility` 使用 `openai-compatibility`。共享数据库升级到版本 21 前，请先停止所有旧版 Home，避免旧节点写回裸键。迁移保留凭证 ID 和模型别名；请核对使用裸组名的价格规则，它们不会自动改绑到兼容组。
 
 `PUT /config/api-keys/openai-compatibility` 请求体示例：
 
@@ -2209,7 +2217,7 @@ v8 列表项仅在匹配到 Home 进程中已注册的可用额度插件时额�
 | `quota_provider` | string | 凭证的 provider key。 |
 | `quota_plugin_id` | string | 后端按插件宿主两轮匹配规则选出的插件 ID，可直接用于 `/plugins/:id/quota`。 |
 
-这些字段不添加到 v0 的 `/auth-files` 响应。匹配会归一化 provider key，排除熔断插件；插件可显式支持内置 provider。仅带有 `quota_probe` 或具有 Home 内置采集器的凭证不会因此声明支持插件额度。
+匹配会归一化 provider key，排除熔断插件；插件可显式支持内置 provider。仅带有 `quota_probe` 或具有 Home 内置采集器的凭证不会因此声明支持插件额度。
 
 ### GET `/credentials/models?name=<name-or-id>`
 
@@ -2241,13 +2249,11 @@ Query 参数：
 
 `models` 是凭据当前已注册的客户端可见模型 ID，已经应用排除规则、OAuth 别名和前缀。该列表用于查看实际路由模型，不应用于生成排除规则。
 
-`exclusion_models` 是当前 Home 节点在上述转换之前保存的候选模型快照，包含已被排除的模型。条目结构与 `models` 相同，其中 `id` 是 `excluded_models` 实际匹配的 ID。即使所有候选模型都已被排除，该列表仍保留。没有候选快照时返回 `null`（例如凭据已禁用，或该 Provider 路径不应用凭据排除规则）；空数组表示已知的空候选列表。旧版 Home 不返回该字段。候选列表不可用时，客户端应保留手动规则编辑，不得使用 `models` 代替。此字段仅添加到 v8，旧版 v0 响应不变。
+`exclusion_models` 是当前 Home 节点在上述转换之前保存的候选模型快照，包含已被排除的模型。条目结构与 `models` 相同，其中 `id` 是 `excluded_models` 实际匹配的 ID。即使所有候选模型都已被排除，该列表仍保留。没有候选快照时返回 `null`（例如凭据已禁用，或该 Provider 路径不应用凭据排除规则）；空数组表示已知的空候选列表。旧版 Home 不返回该字段。候选列表不可用时，客户端应保留手动规则编辑，不得使用 `models` 代替。
 
 ### GET `/credentials/model-states` 与 `/credentials/:credential_id/model-states`
 
 读取**当前 Home 节点运行时**中的模型执行历史和有效阻断状态。这是只读快照，不进行凭证选取、不读取数据库完整凭证、不混合持久化状态，也不汇总其他 Home 节点。
-
-v0 兼容列表路径：`GET /auth-files/model-states`。
 
 | Query | 类型 | 说明 |
 | --- | --- | --- |
@@ -2344,6 +2350,8 @@ Query 参数：
 输出：`application/json; charset=utf-8` 附件。
 
 ### POST `/credentials`
+
+GitHub Copilot 支持导入 CPA 生成的 `type: copilot` 凭据 JSON。Home 将 GitHub 长期凭据存入 `refresh_token`，并在 Copilot 短期 token 到期前五分钟刷新。Home 向每个账号的可信 API 主机发现模型，发布账号可用模型与通用目录 `copilot` 段的交集。账号模型在发现成功后可用。空目录、权限拒绝、快照过期、token 过期或旧主机的快照均不会为该账号发布模型。基础路由发布为 `copilot/<原生模型 ID>`（与 Devin 的 `devin/<原生模型 ID>` 语义一致），支持 OAuth 别名、排除规则、OAuth 模型设置和凭据前缀。
 
 上传一个或多个 credential JSON payload。
 
@@ -2526,6 +2534,7 @@ Home 保留既有的刷新租约协调及并发凭证更新保护。旧 `codex_r
 | `xai` | xAI OAuth。 |
 | `devin` | Devin PKCE OAuth。 |
 | `meta` | Meta 设备授权流程。 |
+| `copilot` | GitHub Copilot 设备授权流程。 |
 | 插件 `oauth_provider` | 由 Home 已加载并注册的插件处理登录。 |
 
 通用响应：
@@ -2538,7 +2547,7 @@ Home 保留既有的刷新租约协调及并发凭证更新保护。旧 `codex_r
 }
 ```
 
-Kimi、Kimi AI 和 Meta 返回验证 URL，由 Home 后台设备授权任务完成登录。Meta 在上游提供时额外返回 `user_code`；若没有完整验证 URL，打开 `url` 后输入该代码。通过 `/oauth/status?state=...` 轮询完成状态。
+Kimi、Kimi AI 和 Meta 返回验证 URL，由 Home 后台设备授权任务完成登录。Meta 在上游提供时额外返回 `user_code`；若没有完整验证 URL，打开 `url` 后输入该代码。GitHub Copilot 用户打开 `url` 并输入返回的 `user_code`。通过 `/oauth/status?state=...` 轮询完成状态，也可调用 `DELETE /oauth/session?state=...` 取消会话。
 
 插件需在 `/plugins` 中满足 `supports_oauth: true`、`effective_enabled: true` 且 `oauth_provider` 非空。插件 provider key 由小写字母、数字、连字符组成；v8 插件收到的回调路由为 `/v8/management/oauth/callback`。缺少 provider 返回 `400 {"error":"provider is required"}`，未知或不可用 provider 返回 `404 {"error":"provider_not_found"}`。
 
@@ -2579,7 +2588,7 @@ Query 参数：
 
 ### GET/POST `/oauth/callback`
 
-此 v8 接口不要求管理密钥，通过数据库中待完成的 OAuth state 校验，仍受 Management API 可用性检查约束。v0 的 `POST /v0/management/oauth-callback` 仍要求管理认证。
+此 v8 接口不要求管理密钥，通过数据库中待完成的 OAuth state 校验，仍受 Management API 可用性检查约束。
 
 `GET` 接受查询参数，`POST` 接受 JSON：
 
@@ -2601,7 +2610,7 @@ Query 参数：
 | `provider` | 否 | 默认取 state 对应会话的 provider。内置回调兼容 `anthropic`/`claude`、`codex`/`openai`、`antigravity`/`anti-gravity`、`xai`/`x-ai`/`grok`、`devin`；插件会话使用其 `oauth_provider`。 |
 | `redirect_url` | 否，仅 POST | 完整回调 URL，用于补全缺失的 state、code 或 error。 |
 
-Kimi、Kimi AI 和 Meta 使用设备授权，不通过此回调完成。provider 与 state 不匹配会被拒绝。成功返回 `200 {"status":"ok"}` 仅表示接受回调，不代表 token 交换完成。内置 provider 在后台交换 code；插件回调保存元数据，后续 `/oauth/status` 轮询插件并持久化成功的凭证。
+Kimi、Kimi AI、Meta 和 Copilot 使用设备授权，不通过此回调完成。provider 与 state 不匹配会被拒绝。成功返回 `200 {"status":"ok"}` 仅表示接受回调，不代表 token 交换完成。内置 provider 在后台交换 code；插件回调保存元数据，后续 `/oauth/status` 轮询插件并持久化成功的凭证。
 
 | 状态码 | error |
 | --- | --- |
@@ -2638,6 +2647,14 @@ Kimi、Kimi AI 和 Meta 使用设备授权，不通过此回调完成。provider
 Home 会把生成的 credential 作为 DB-backed OAuth auth records 存储，并在 `auth-file` 中返回生成的 `<uuid>.json` 名称。
 
 ## 凭证额度和冷却操作
+
+### GET `/routing/antigravity/tos-pause`
+
+Home 读取调度器使用的 Antigravity 共享暂停截止时间。截止时间晚于观测时间时，整个池处于暂停状态。窗口已关闭、截止时间缺失或已过期时，返回 `"paused": false, "resume_at": null`。`observed_at` 为服务端观测时间，`resume_at` 为预计恢复时间，两者均使用 UTC（RFC 3339）。运行时不可用或截止时间读取失败时返回 `503 antigravity_tos_pause_unavailable`。响应使用 `Cache-Control: no-store`。
+
+```json
+{ "paused": true, "resume_at": "2026-11-20T04:30:00Z", "observed_at": "2026-11-20T04:25:00Z" }
+```
 
 ### POST `/routing/cooldown/reset`
 
@@ -2918,6 +2935,7 @@ Home 管理的 CPA 使用数据库支持的 observation 配置。`credentials.in
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `capabilities.usage` | boolean | 是否支持旧版 `GET /observability/usage/api-keys` 能力。 |
+| `capabilities.antigravity_tos_pause_status` | boolean | 是否支持读取 Antigravity 凭据池当前的暂停状态。 |
 | `capabilities.quota_snapshots` | boolean | 是否支持 DB-backed `GET /quota/credentials` 额度快照列表。 |
 | `capabilities.quota_snapshot_details` | boolean | 是否支持 `GET /quota/credentials/:credential_id`。 |
 | `capabilities.quota_recollect` | boolean | 是否支持 `POST /quota/collect` 按需额度采集。 |
@@ -2943,6 +2961,7 @@ Home 管理的 CPA 使用数据库支持的 observation 配置。`credentials.in
 | `capabilities.topology` | boolean | 是否支持 `GET /topology` Home + CPA 集群拓扑接口。 |
 | `capabilities.users` | boolean | 是否支持 `/users` 用户管理路由。 |
 | `capabilities.access_groups` | boolean | 是否支持 `/channel-groups` 与 `/model-groups` 访问范围路由。 |
+| `capabilities.channel_group_credential_candidates` | boolean | 添加凭证范围绑定时可读取轻量候选列表。 |
 | `capabilities.user_period_limits` | boolean | 是否支持用户周期限额配置字段，以及 `GET /users/:id/period-limits` 和 `POST /users/:id/period-limits/reset`。 |
 | `capabilities.credential_in_flight_snapshots` | boolean | 是否支持独立的 CPA in-flight observation snapshot 接口。 |
 | `capabilities.credential_in_flight_snapshot_cursor` | boolean | `GET /credentials/in-flight` 是否支持数据库支持的稳定 snapshot cursor 多页读取。 |
@@ -3181,7 +3200,7 @@ usage 活动归属于通过 `auth_index` 解析出的当前 DB 凭证，因此�
 
 只有 `capabilities.usage_token_breakdown_v2=true` 时，客户端才能消费规范化 Token Accounting。客户端必须读取该显式能力，不能通过探测 usage 路由推断支持，也不能使用旧 Token 字段自行拼装明细。能力为 `false` 时，服务端可能已经为新归一化记录返回 `token_breakdown`，但所选范围仍可能包含等待回填的历史记录。旧的 `input_tokens`、`output_tokens`、`reasoning_tokens`、`cached_tokens`、`cache_read_tokens`、`cache_creation_tokens` 和 `total_tokens` 继续用于诊断与向后兼容；这些字段并非互斥，不能直接堆叠求和。
 
-`input_tokens` 与 `output_tokens` 在以下接口使用同一显示口径：`/usage/overview`（`totals`、`trend[]`、`model_efficiency[]` 与 `top`）、`/usage/records`、`/usage/records/:id`、`/usage/export`、`/usage/aggregates`、`/usage/realtime`（`current_usage[]`）、`/usage/session-tree`，以及 `/request-events` 的列表、详情和导出。该口径与 `/billing/charges`、`/billing/overview` 一致。usage 记录为 Token Accounting v2 且质量为 `complete` 时，`input_tokens` 包含未缓存输入、缓存读取和缓存写入，`output_tokens` 包含普通输出与推理 Token；等待回填以及 `unclassified`、`inconsistent` 记录保留原始计数。聚合结果按该逐条口径求和。`reasoning_tokens`、`cached_tokens`、`cache_read_tokens`、`cache_creation_tokens`、`total_tokens`、`token_breakdown` 与 `performance.tps` 不变。该转换只在读取时进行，不改写已存储的 usage 记录。
+`input_tokens` 与 `output_tokens` 在以下接口使用同一显示口径：`/usage/overview`（`totals`、`trend[]`、`model_efficiency[]` 与 `top`）、`/usage/records`、`/usage/records/:id`、`/usage/export`、`/usage/aggregates`、`/usage/realtime`（`current_usage[]`）、`/usage/session-tree`，以及 `/request-events` 的列表、详情和导出。该口径与 `/billing/charges`、`/billing/overview` 一致。usage 记录为 Token Accounting v2 且质量为 `complete` 时，`input_tokens` 包含未缓存输入、缓存读取和缓存写入，`output_tokens` 包含普通输出与推理 Token；等待回填以及 `unclassified`、`inconsistent` 记录保留原始计数。聚合结果按该逐条口径求和。`reasoning_tokens`、`cached_tokens`、`cache_read_tokens`、`cache_creation_tokens`、`total_tokens` 和 `token_breakdown` 不变。请求事件和用量记录（含导出）的 `performance.tps` 为显示的 `output_tokens` 除以请求总耗时（秒），不扣除 TTFT。耗时或显示输出量非正时，TPS 返回 `null`。该转换只在读取时进行，不改写已存储的 usage 记录。
 
 能力启用后，`totals`、每个 `trend[]` 桶、每条 usage record 和每个 aggregate item 都包含以下结构：
 
@@ -3621,7 +3640,9 @@ Query 参数：
 
 ### GET `/models?scope=available|static`
 
-可用模型在 v8 响应中额外包含 `billing_models`，元素为 `{"provider": "z-ai", "model": "glm-5.3-flash"}`。这些计价身份按凭证使用实际调度解析器生成，去重后按供应商和模型排序。公开 `id`（例如 `team/MY-MODEL`）可能对应多个上游模型，同一供应商下也可能存在多个映射。模型价格编辑器应使用这些组合，不能把公开别名或合并后的 `name` 当作计价模型。空数组表示未解析到可靠身份，不应回退猜测。静态模型和旧版响应不含该字段，可继续使用原有 `(providers[], id)` 候选。此元数据不会修改已有价格规则或历史账单。
+可用模型在 v8 响应中额外包含 `billing_models`，元素为 `{"provider": "z-ai", "model": "glm-5.3-flash"}`。这些计价身份按凭证使用实际调度解析器生成，去重后按供应商和模型排序。公开 `id`（例如 `team/MY-MODEL`）可能对应多个上游模型，同一供应商下也可能存在多个映射。模型价格编辑器应使用这些组合，不能把公开别名或合并后的 `name` 当作计价模型。空数组表示未解析到可靠身份，不应回退猜测。
+
+Copilot 和 Devin 的 v8 静态目录也返回 `billing_models`。例如，Copilot 的静态 `id` 为 `claude-fable-5`，对应的计价组合为 `{"provider":"copilot","model":"copilot/claude-fable-5"}`。Devin 的 `swe-2` 对应 `devin/swe-2`。价格编辑器按计价组合合并静态目录和可用路由。旧版 Home 省略该字段时，编辑器可为这两家的静态原生 ID 补上供应商前缀。其他静态模型沿用 `(providers[], id)`。此元数据不会修改已有价格规则或历史账单。
 
 从当前 runtime registry 或静态模型目录返回模型定义。
 
@@ -3695,6 +3716,7 @@ Query 参数：
 
 返回指定 channel 的静态模型 metadata。
 返回的模型记录同样包含上文所述的权威 `providers` 字段。
+对于 `copilot` 和 `devin`，返回的模型 `id` 会带有命名空间前缀（`copilot/<id>`、`devin/<id>`），与 OAuth 排除规则和别名规则（应用别名与凭证前缀前）保持一致。
 
 支持的 channel：
 
@@ -3714,6 +3736,7 @@ antigravity
 xai
 x-ai
 grok
+copilot
 devin
 meta
 muse
@@ -3850,6 +3873,14 @@ Channel groups 限制某个客户端 API key 可以使用哪些 auth records。�
 { "status": "ok" }
 ```
 
+### GET `/channel-group-credential-candidates`
+
+列出可供绑定编辑器展示的 OAuth 凭证和提供商 API 密钥。每项具有可直接作为绑定 `auth_id` 提交的规范 ID、显示名称、可选的 `provider` 和 `state`。已删除的凭证和身份不一致的旧记录会被排除。已禁用或暂不可用的凭证带有状态，可用于解释为何无法选择。
+
+```json
+{ "credential_candidates": [{ "auth_id": "auth-db-id", "display_name": "Team A", "provider": "codex" }] }
+```
+
 ### GET `/channel-group-details`
 
 列出 channel group detail rows。
@@ -3860,6 +3891,7 @@ Query 参数：
 | --- | --- | --- |
 | `channel_group_id` | integer | 按 group ID 过滤；也接受 `channel-group-id`、`group_id`、`group-id`。 |
 | `auth_id` | string | 按 auth ID 过滤；也接受 `auth-id`。 |
+| `include` | string | 传入 `credential` 时附带每条绑定的凭证摘要。 |
 
 输出示例：
 
@@ -3878,7 +3910,13 @@ Query 参数：
 }
 ```
 
+带上 `include=credential` 时，每行增加 `credential`，对象字段与候选列表相同。仅当绑定的原始 `auth_id` 与凭证表的 `uuid`、`id` 和 `index` 完全一致时才解析。名称优先取凭证标签，其次为兼容提供商名称，邮箱标签会脱敏，缺少名称时显示原始 ID。状态按优先级为 `deleted`、`disabled`、`unavailable`，未设置表示没有这些标记；调度还取决于请求与运行时策略。凭证的删除状态独立于绑定行的 `deleted_at`。
+
+已完成查询但无法确认身份时，`credential` 为 `null`。若摘要查询出错，仍返回绑定行，同时省略各行的 `credential` 并在响应顶层设置 `credential_metadata_unavailable: true`。未请求摘要或旧版服务忽略该参数时，响应沿用基础格式。
+
 ### GET `/channel-group-details/:id`
+
+支持与列表接口相同的 `include=credential` 参数和摘要状态。
 
 返回单个 detail row：
 
@@ -4166,6 +4204,8 @@ Query 参数：
 
 修改单个 channel 时，向 `/config/oauth/model-alias/claude` 提交原始别名数组；删除时对该路径执行 `DELETE`。v8 不使用 v0 的 `items`、`channel`、`provider`、`aliases` 包装。写入成功返回 `{"status":"ok","config-version":8}`。与其他配置树接口一致，`null` 保留为值，不表示删除。
 
+对于带命名空间的渠道（`copilot`、`devin`），排除规则与别名 `name` 均使用公开的 provider 限定源名（例如 `copilot/gpt-5.3-codex`、`devin/swe-2`），`alias` 按配置原样发布（Home 不会自动补 `copilot/` 或 `devin/` 前缀；如需发布 `copilot/friendly`，请显式配置 `alias: "copilot/friendly"`）。凭据前缀在别名之后应用：可选前缀下，显式别名与前缀副本同名时显式别名优先；开启 `force-model-prefix` 时只发布加过凭据前缀的路由。启用 `force-mapping: true` 时，响应名使用配置的原始 `alias`（保留 `alias` 中显式写入的前缀，不含凭据前缀）。
+
 当下游请求使用了已通过别名发布的上游模型 ID 时，Home 可能在 `auth_not_found` 或 `model_not_found` 错误中附加最多三个可见的对外模型 ID，包括因缺少价格而拒绝的请求。提示覆盖 API Key 和 OAuth 别名，包含必要的凭据前缀，并遵守客户端 Key 的凭据、模型及模型专属渠道权限。禁用凭据、未发布或被排除的模型不会出现在提示中；权限查询失败时省略提示。错误码和路由规则保持不变。
 
 ## 配置字段参考
@@ -4265,6 +4305,7 @@ Query 参数：
 | `requests.payload.default-raw` | array of `PayloadRule` | 设置缺失的 raw JSON payload params。 |
 | `requests.payload.override` | array of `PayloadRule` | 覆盖 JSON payload params。 |
 | `requests.payload.override-raw` | array of `PayloadRule` | 覆盖 raw JSON payload params。 |
+| `requests.payload.replace` | array of `PayloadReplaceRule` | 由 CPA 按顺序对选中的消息文本或已有字符串字段执行字面量或 Go RE2 正则替换。 |
 | `requests.payload.filter` | array of `PayloadFilterRule` | 移除 JSON payload paths。 |
 
 Guardian 选择历史存入数据库，跨 Home 节点、配置重载和重启共享。只有在开启 `session-affinity-subagents` 时成功派发／并发准入才更新选择顺序；完成／usage 回报及父绑定查询不更新顺序。关闭后仍保留普通粘性绑定，但不再维护 Guardian 历史，并将本次使用的绑定从该历史中移除。重新开启后从后续成功选择继续记录，不回补关闭期间的选择。继承的凭证仍必须属于当前请求的合格候选集合。Guardian 可复用仍合格的低优先级凭证；冷启动选择仍遵循普通优先级规则。fork／compaction 不走 Guardian 跨模型继承。数据库版本 19 通过正常启动迁移新增 Guardian 字段及查询索引，并继续支持 v18 可移植快照。会过期的选择元数据及内部会话计数器记录存于现有 `session_affinity` 表内，不新增独立表（均不纳入可移植快照）；升级前的绑定在下一次成功派发时补充选择元数据。需升级全部 Home 节点后再依赖跨节点 Guardian 继承。
@@ -4336,6 +4377,14 @@ Payload 嵌套结构：
       "reasoning.effort": "high"
     }
   },
+  "PayloadReplaceRule": {
+    "models": [{ "name": "*", "protocol": "claude", "from-protocol": "openai" }],
+    "target": { "role": "user", "positions": [1, 2] },
+    "replacements": [
+      { "you are hero": "you are fool" },
+      { "remove this phrase": "" }
+    ]
+  },
   "PayloadFilterRule": {
     "models": [
       { "name": "gpt-*", "protocol": "responses" }
@@ -4361,6 +4410,33 @@ Payload 嵌套结构：
 }
 ```
 
+可使用 `PUT /config/requests/payload/replace` 提交规则数组，或使用 `PATCH /config/requests/payload` 提交 `{"replace": [...]}` 并保留其他规则段。Home 只校验、保存和下发规则，不执行替换；使用正则、`system`/`developer` 角色或路径目标前，请先将下游 CPA 节点升级到 v8.0.77 或更新版本。
+
+- **角色目标：** `target.role` 支持 `user`、`system`、`developer`。填写该角色从 1 开始的 `positions`，或使用 `all: true`，两者互斥。角色以最终上游请求为准：顶层系统指令算一条消息；如果翻译时将 developer 内容合并进 system，请选 `system`。角色目标逐个处理消息文本块，不修改图片、工具结果或思考内容。
+- **路径目标：** `target.paths` 是相对于提供商请求体根节点的非空 gjson 风格路径列表，不能与 `role`、`positions` 或 `all` 一起使用。只替换已存在的字符串，不区分角色；跳过缺失或非字符串的值，不递归遍历对象或数组。同一规则中解析到的每条路径最多处理一次。
+- **替换项：** 可使用区分大小写的字面量映射（例如 `{"old label":"new label"}`，源字符串不能为空），或 Go RE2 正则（例如 `{"pattern":"(item)-([0-9]+)","replacement":"${1}_${2}"}`）。替换值为空字符串时删除匹配内容。无效正则只跳过该项并由 CPA 记录警告，不影响其他替换项；结构非法的规则在写入数据库前被拒绝。
+
+规则及其替换项均按列表顺序执行，位于 override 之后、filter 之前。模型匹配条件与其他 payload 规则一致。
+
+`PUT /config/requests/payload/replace` 请求体示例：这条 Codex 规则选中每个函数工具的 `description`，以及 `metadata.description` 字段。它依次执行字面量替换和删除，将 `User-42` 改为 `account-42`，并删除 `<debug>...</debug>` 块（包括跨行的块）。
+
+```json
+[
+  {
+    "models": [{ "name": "*", "protocol": "codex" }],
+    "target": {
+      "paths": ["tools.#(type==\"function\")#.description", "metadata.description"]
+    },
+    "replacements": [
+      { "old name": "new name" },
+      { "remove this phrase": "" },
+      { "pattern": "(?i)user-(\\d+)", "replacement": "account-${1}" },
+      { "pattern": "(?s)<debug>.*?</debug>", "replacement": "" }
+    ]
+  }
+]
+```
+
 `PayloadModelRule` 字段：
 
 | 字段 | 类型 | 说明 |
@@ -4374,9 +4450,9 @@ Payload 嵌套结构：
 | `exist` | array of string | 指定 payload JSON path 必须存在且不是 `null`。 |
 | `not-exist` | array of string | 指定 payload JSON path 必须不存在或为 `null`。 |
 
-## v0 兼容与迁移
+## 从已移除的 v0 API 迁移
 
-本附录中的对照路径分别相对于 `/v0/management` 和 `/v8/management`。除前文特别说明的变化外，已有业务资源共享 handler 和响应结构。`/nodes`、`/topology`、`/users`、`/capabilities`、`/credentials/*` 并发操作、`/quota/*`、`/usage/*`、`/request-events`、`/request-logs`、`/billing/*`、`/proxy/*`、模型/渠道分组、`/models`、`/plugin-store-auth` 等 Home 资源在 v8 下保持原名。`/user` 和插件资源 URL 不改名。
+下表将已移除的 `/v0/management` 相对路径映射到受支持的 `/v8/management` 相对路径。v0 列仅用于迁移参考，并非可用接口。除前文特别说明的变化外，已有业务响应结构保持不变。`/nodes`、`/topology`、`/users`、`/capabilities`、`/credentials/*` 并发操作、`/quota/*`、`/usage/*`、`/request-events`、`/request-logs`、`/billing/*`、`/proxy/*`、模型/渠道分组、`/models`、`/plugin-store-auth` 等 Home 资源在 v8 下保持原名。`/user` 和插件资源 URL 不改名。
 
 ### 业务路由映射
 
@@ -4417,7 +4493,7 @@ Payload 嵌套结构：
 | `/meta-auth-url` | `/oauth/auth-url?provider=meta` |
 | `/<plugin-provider>-auth-url` | `/oauth/auth-url?provider=<plugin-provider>` |
 
-v0 回调是需要管理认证的 POST；v8 额外支持 GET，并通过 state 校验，不要求管理密钥。`GET /credentials`、`/credentials/refresh`、`/oauth/session`、`/routing/cooldown/reset`、凭证/插件额度操作及 `DELETE /plugins/:id` 在 v8 显式注册，并不是复制 SDK 所有 v0 接口。
+请将 OAuth 回调 URL 更新为 `/v8/management/oauth/callback`。v8 回调支持 GET 和 POST，通过待完成的 state 校验，不要求管理密钥；旧回调 URL 不再接受请求。
 
 ### 配置布局映射
 
@@ -4491,371 +4567,6 @@ v0 回调是需要管理认证的 POST；v8 额外支持 GET，并通过 state �
 
 启动/导入解析接受旧布局和混合布局。同一字段同时出现新旧值时，显式 v8 字段优先，包括 `false`、`0` 和空集合。旧 V8 provider/client 路径和请求体作为别名接受，写入使用规范布局，未知字段仍拒绝。执行子树 PATCH/PUT 或完整替换时，保留只读 revision 和凭证 ID。
 
-### 旧配置读取与 YAML 完整替换
+### 请求体迁移
 
-`GET /v0/management/config` 仍返回旧运行时 JSON 结构，包括顶层 `proxy-url`、`request-retry` 和 provider 数组等，不会变成 v8 配置树；运行时 JSON schema 隐藏的字段仍不返回。`GET /v0/management/config.yaml` 重建持久化快照及数据库凭证，可能保留旧根节点/OAuth 作用域；获取规范迁移布局应使用 v8 YAML 路由。
-
-`PUT /v0/management/config.yaml` 接受完整 YAML（包括旧/混合布局），替换非凭证配置，仅协调显式提交的 provider 凭证家族。v0 中省略的凭证家族保持不变，空列表清空家族，这与 v8 完整替换不同。`auth-dir` 仍是导入导出路径。成功返回 `{"ok":true,"changed":["config"]}`；提交凭证根节点时 `changed` 还包含 `"auth"`。生命周期限制仍然适用。
-
-以下保留现有客户端使用的 v0 叶节点、配置根节点和 provider 列表写入契约，不是 v8 请求体。特别是旧根节点 PATCH 用 `null` 删除字段，而 v8 配置树 PATCH 保留 `null`。
-
-### 旧 Provider 路由家族
-
-v0 的 `/v0/management/gemini-api-key`、`/v0/management/interactions-api-key`、`/v0/management/vertex-api-key`、`/v0/management/codex-api-key`、`/v0/management/claude-api-key`、`/v0/management/xai-api-key`、`/v0/management/meta-api-key`、`/v0/management/openai-compatibility` 继续支持 GET/PUT/PATCH/DELETE。列表使用扁平凭证条目，兼容 provider 使用 `api-key-entries` 而非 v8 `keys`。前文的模型和凭证选项仍可按 provider 支持范围使用；旧版类型化 JSON 使用 `thinking.zero_allowed` / `dynamic_allowed`。
-
-### 简单配置 Leaf Routes
-
-这些接口会写入 cluster repository 中对应 config root，并 reload Home runtime。
-
-端口变更需要重启 CPA：`PUT/PATCH /v0/management/port` 会立即持久化并下发新值，但已运行的 CPA 不会重新绑定监听端口，必须重启对应的 CPA 进程后才会生效。
-
-| Method | Path | 输入 | 输出 |
-| --- | --- | --- | --- |
-| `GET` | `/v0/management/port` | 无 | `{ "port": number }` |
-| `PUT/PATCH` | `/v0/management/port` | `{ "value": number }`；必须是 `1` 到 `65535` 之间的整数。 | `{ "status": "ok" }` |
-| `GET` | `/v0/management/debug` | 无 | `{ "debug": boolean }` |
-| `PUT/PATCH` | `/v0/management/debug` | `{ "value": boolean }` | `{ "status": "ok" }` |
-| `GET` | `/v0/management/logging-to-file` | 无 | `{ "logging-to-file": boolean }` |
-| `PUT/PATCH` | `/v0/management/logging-to-file` | `{ "value": boolean }` | `{ "status": "ok" }` |
-| `GET` | `/v0/management/logs-max-total-size-mb` | 无 | `{ "logs-max-total-size-mb": number }` |
-| `PUT/PATCH` | `/v0/management/logs-max-total-size-mb` | `{ "value": number }`；负数保存为 `0` | `{ "status": "ok" }` |
-| `GET` | `/v0/management/error-logs-max-files` | 无 | `{ "error-logs-max-files": number }` |
-| `PUT/PATCH` | `/v0/management/error-logs-max-files` | `{ "value": number }`；负数保存为 `10` | `{ "status": "ok" }` |
-| `GET` | `/v0/management/usage-statistics-enabled` | 无 | `{ "usage-statistics-enabled": boolean }` |
-| `PUT/PATCH` | `/v0/management/usage-statistics-enabled` | `{ "value": boolean }` | `{ "status": "ok" }` |
-| `GET` | `/v0/management/proxy-url` | 无 | `{ "proxy-url": string }` |
-| `PUT/PATCH` | `/v0/management/proxy-url` | `{ "value": string }` | `{ "status": "ok" }` |
-| `DELETE` | `/v0/management/proxy-url` | 无 | `{ "status": "ok" }` |
-| `GET` | `/v0/management/request-log` | 无 | `{ "request-log": boolean }` |
-| `PUT/PATCH` | `/v0/management/request-log` | `{ "value": boolean }` | `{ "status": "ok" }` |
-| `GET` | `/v0/management/request-retry` | 无 | `{ "request-retry": number }` |
-| `PUT/PATCH` | `/v0/management/request-retry` | `{ "value": number }` | `{ "status": "ok" }` |
-| `GET` | `/v0/management/max-retry-credentials` | 无 | `{ "max-retry-credentials": number }` |
-| `PUT/PATCH` | `/v0/management/max-retry-credentials` | `{ "value": number }` | `{ "status": "ok" }` |
-| `GET` | `/v0/management/max-retry-interval` | 无 | `{ "max-retry-interval": number }` |
-| `PUT/PATCH` | `/v0/management/max-retry-interval` | `{ "value": number }` | `{ "status": "ok" }` |
-| `GET` | `/v0/management/force-model-prefix` | 无 | `{ "force-model-prefix": boolean }` |
-| `PUT/PATCH` | `/v0/management/force-model-prefix` | `{ "value": boolean }` | `{ "status": "ok" }` |
-| `GET` | `/v0/management/routing/strategy` | 无 | `{ "strategy": "round-robin" }` 或 `{ "strategy": "fill-first" }` |
-| `PUT/PATCH` | `/v0/management/routing/strategy` | `{ "value": "round-robin" }`、`roundrobin`、`rr`、`fill-first`、`fillfirst`、`ff` | `{ "status": "ok" }` |
-| `GET` | `/v0/management/quota-exceeded/switch-project` | 无 | `{ "switch-project": boolean }` |
-| `PUT/PATCH` | `/v0/management/quota-exceeded/switch-project` | `{ "value": boolean }` | `{ "status": "ok" }` |
-| `GET` | `/v0/management/quota-exceeded/switch-preview-model` | 无 | `{ "switch-preview-model": boolean }` |
-| `PUT/PATCH` | `/v0/management/quota-exceeded/switch-preview-model` | `{ "value": boolean }` | `{ "status": "ok" }` |
-
-### `/v0/management/payload` Config Root
-
-`GET /v0/management/payload` 输出：
-
-```json
-{
-  "payload": {
-    "default": [
-      {
-        "models": [
-          {
-            "name": "gpt-*",
-            "protocol": "responses",
-            "from-protocol": "openai",
-            "headers": {
-              "X-Client-Tier": "tenant-*"
-            },
-            "match": [{ "metadata.client": "codex" }],
-            "not-match": [{ "metadata.mode": "dev" }],
-            "exist": ["tools.#(type==\"web_search\").type"],
-            "not-exist": ["metadata.disable_payload"]
-          }
-        ],
-        "params": { "reasoning.effort": "high" }
-      }
-    ],
-    "default-raw": [],
-    "override": [],
-    "override-raw": [],
-    "filter": [
-      {
-        "models": [{ "name": "*", "protocol": "responses" }],
-        "params": ["metadata.debug"]
-      }
-    ]
-  }
-}
-```
-
-`GET /v0/management/payload` 返回完整持久化 payload root，包括旧前端暂不识别的高级 model matcher 字段。
-
-`PUT /v0/management/payload` 接受原始 payload object、`{ "value": <payload> }` 或 `{ "payload": <payload> }`。它会替换完整 `payload` root，并校验完整 schema，不会静默丢弃高级 matcher 字段。
-
-`PATCH /v0/management/payload` 接受相同 body 形态，并对现有 `payload` root 应用 object merge-patch 语义：提交的 object 字段会递归合并，`null` 删除字段，array 作为整体替换，patch 中未出现的 sibling 字段会保留。这样前端只更新 `filter` 等单个 section 时，不会删除 `default`、`override` 或高级 matcher 字段。
-
-`DELETE /v0/management/payload` 从 config snapshot 删除该 root。
-
-写入成功返回：
-
-```json
-{ "status": "ok" }
-```
-
-### `/v0/management/antigravity` Config Root
-
-`GET /v0/management/antigravity` 输出：
-
-```json
-{
-  "antigravity": {
-    "sensitive-words": ["API", "proxy"]
-  }
-}
-```
-
-`GET /v0/management/antigravity` 返回持久化的 `antigravity` provider config root。
-
-`PUT /v0/management/antigravity` 接受原始 antigravity object、`{ "value": <antigravity> }` 或 `{ "antigravity": <antigravity> }`。它会替换完整 `antigravity` root，并校验其 schema。
-
-`PATCH /v0/management/antigravity` 接受相同 body 形态，并对现有 `antigravity` root 应用 object merge-patch 语义：提交的 object 字段会递归合并，`null` 删除字段，array 作为整体替换。
-
-`DELETE /v0/management/antigravity` 从 config snapshot 删除该 root。
-
-写入成功返回：
-
-```json
-{ "status": "ok" }
-```
-
-### 旧 Provider 列表操作
-
-#### GET Provider Key Routes
-
-输入：无。
-
-输出示例：
-
-```json
-{
-  "gemini-api-key": [
-    {
-      "auth_index": "auth-db-id",
-      "id": "auth-db-id",
-      "api-key": "AIza...",
-      "base-url": "https://generativelanguage.googleapis.com",
-      "prefix": "team-a",
-      "proxy-url": "",
-      "disabled": false,
-      "priority": 10,
-      "headers": { "X-Test": "1" },
-      "models": [
-        { "name": "gemini-upstream", "alias": "gemini-alias" }
-      ]
-    }
-  ]
-}
-```
-
-#### PUT Provider Key Routes
-
-整体替换对应 provider 的完整列表。
-
-输入可以是数组：
-
-```json
-[
-  {
-    "api-key": "provider-key",
-    "base-url": "https://api.example.com",
-    "models": [
-      { "name": "upstream-model", "alias": "alias-model" }
-    ]
-  }
-]
-```
-
-也可以是 wrapper：
-
-```json
-{ "items": [ { "api-key": "provider-key" } ] }
-```
-
-Home 还接受 `{ "<route-key>": [...] }`、`{ "list": [...] }`、`{ "data": [...] }` 或单个 entry object。
-
-成功输出：
-
-```json
-{ "status": "ok" }
-```
-
-#### PATCH Provider Key Routes
-
-更新单条 provider credential。
-
-输入示例：
-
-```json
-{
-  "index": 0,
-  "match": "old-api-key",
-  "name": "openai-provider-name",
-  "value": {
-    "api-key": "new-api-key",
-    "base-url": "https://api.example.com",
-    "proxy-url": "",
-    "headers": { "X-Test": "1" },
-    "excluded-models": ["model-a"]
-  }
-}
-```
-
-Selector 字段：
-
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `index` | integer | provider 过滤后列表中的从 0 开始下标。 |
-| `match` | string | 匹配 API-key 值。 |
-| `name` | string | OpenAI-compatible provider name 或 auth label。 |
-| `id` | string | DB auth ID。 |
-| `uuid` | string | `id` 的 alias。 |
-| query `base-url` | string | 可选 base URL，用于缩小 API-key 匹配范围。 |
-
-`PATCH` 不使用 body 中的 `auth_index` 作为 DB ID selector；按 ID patch 请使用 `id` 或 `uuid`。
-
-如果 selector 仍匹配多条凭证，请求会被拒绝。当相同 API key 和 base URL 的条目通过 `prefix`、`proxy-url` 或 `headers` 区分时，应使用 `id`、`uuid` 或 `index` 精确选择一条凭证。
-
-在 `value` 中，`disable-cooling` 接受 boolean 覆盖值，`request-retry` 接受整数额外重试轮次覆盖。将任一字段设为 `null` 会清除现有覆盖并继承全局设置；将 `request-retry` 设为负值也会清除覆盖；省略字段则保留其当前覆盖不变。
-
-成功输出：
-
-```json
-{ "status": "ok" }
-```
-
-#### DELETE Provider Key Routes
-
-删除单条 provider credential。
-
-Query 参数：
-
-| Query | 类型 | 说明 |
-| --- | --- | --- |
-| `id` | string | DB auth ID。 |
-| `uuid` | string | `id` 的 alias。 |
-| `auth_index` | string | DB auth ID 或 runtime index。 |
-| `index` | integer | provider 过滤后列表中的从 0 开始下标。 |
-| `api-key` | string | API-key 值。 |
-| `api_key` | string | `api-key` 的 alias。 |
-| `match` | string | `api-key` 的 alias。 |
-| `base-url` | string | 可选 base URL，用于缩小 API-key 匹配范围。 |
-| `base_url` | string | `base-url` 的 alias。 |
-| `name` | string | Provider 或 compatibility name。 |
-
-如果 selector 仍匹配多条凭证，请求会被拒绝。请使用 `id`、`uuid`、`auth_index` 或 `index` 精确删除一条凭证。
-
-成功输出：
-
-```json
-{ "status": "ok" }
-```
-
-### OAuth 模型规则
-
-#### `/v0/management/oauth-excluded-models`
-
-GET 输出：
-
-```json
-{
-  "oauth-excluded-models": {
-    "claude": ["claude-opus-4.5"]
-  }
-}
-```
-
-PUT 输入：
-
-```json
-{
-  "claude": ["claude-opus-4.5"]
-}
-```
-
-或：
-
-```json
-{
-  "items": {
-    "claude": ["claude-opus-4.5"]
-  }
-}
-```
-
-PATCH 输入：
-
-```json
-{
-  "provider": "claude",
-  "models": ["claude-opus-4.5"]
-}
-```
-
-DELETE query：
-
-| Query | 类型 | 必填 | 说明 |
-| --- | --- | --- | --- |
-| `provider` | string | 是 | 要移除的 provider key。 |
-
-写入成功返回 `{ "status": "ok" }`。
-
-#### `/v0/management/oauth-model-alias`
-
-GET 输出：
-
-```json
-{
-  "oauth-model-alias": {
-    "claude": [
-      { "name": "claude-sonnet-4", "alias": "sonnet", "fork": true, "force-mapping": true }
-    ]
-  }
-}
-```
-
-PUT 输入：
-
-```json
-{
-  "claude": [
-    { "name": "claude-sonnet-4", "alias": "sonnet", "fork": true, "force-mapping": true }
-  ]
-}
-```
-
-或：
-
-```json
-{
-  "items": {
-    "claude": [
-      { "name": "claude-sonnet-4", "alias": "sonnet", "fork": true, "force-mapping": true }
-    ]
-  }
-}
-```
-
-PATCH 输入：
-
-```json
-{
-  "channel": "claude",
-  "provider": "claude",
-  "aliases": [
-    { "name": "claude-sonnet-4", "alias": "sonnet", "fork": true, "force-mapping": true }
-  ]
-}
-```
-
-DELETE query：
-
-| Query | 类型 | 必填 | 说明 |
-| --- | --- | --- | --- |
-| `channel` | string | 条件必填 | 要移除的 alias channel。 |
-| `provider` | string | 条件必填 | `channel` 的 alias。 |
-
-写入成功返回 `{ "status": "ok" }`。
+请使用 V8 配置树路由，不再使用已移除的扁平叶节点/provider 接口。Provider 凭证使用 `api-keys.<provider>` 分组和 `keys`。V8 `PUT /config`、`PUT /config.yaml` 替换完整配置，包括省略的凭证家族；局部更新请使用子树写入。V8 配置树 PATCH 将 `null` 保留为值，删除子树请使用 DELETE。按前文约定保留只读 revision 和凭证 ID。

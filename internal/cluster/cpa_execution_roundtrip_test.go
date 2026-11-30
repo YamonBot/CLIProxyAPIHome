@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,8 +15,64 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPIHome/internal/cliproxy/auth"
 	appconfig "github.com/router-for-me/CLIProxyAPIHome/internal/config"
 	"github.com/router-for-me/CLIProxyAPIHome/internal/home"
+	"github.com/router-for-me/CLIProxyAPIHome/internal/registry"
 	"gopkg.in/yaml.v3"
 )
+
+func TestGeminiAPIKeyAliasDispatchFromSQLite(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		levels  []string
+		options string
+	}{
+		{name: "default thinking"},
+		{name: "configured thinking", levels: []string{"low", "medium", "high"}, options: ", thinking: {levels: [low, medium, high]}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			input := filepath.Join(t.TempDir(), "config.yaml")
+			writeFile(t, input, strings.ReplaceAll(`config-version: 8
+api-keys:
+  gemini:
+    - base-url: https://gemini.example.test
+      models:
+        - {name: agy-gemini-4-argon, alias: gemini-4-argon, display-name: Argon, force-mapping: trueTHINKING}
+        - {name: agy-gemini-4-neon, alias: gemini-4-neon, display-name: Neon, force-mapping: trueTHINKING}
+      keys: [{api-key: test-key}]
+`, "THINKING", tc.options))
+			repo := NewRepository(openImportTestSQLite(t))
+			if _, errImport := ImportLocalState(ctx, ImportOptions{ConfigPath: input, Repository: repo}); errImport != nil {
+				t.Fatal(errImport)
+			}
+			// Load models from the persisted credentials without API keys in runtime config.
+			runtime, errRuntime := home.NewRuntime(&appconfig.Config{})
+			if errRuntime != nil {
+				t.Fatal(errRuntime)
+			}
+			t.Cleanup(runtime.Stop)
+			runtime.SetClusterAdapter(NewRuntimeAdapter(repo, ""))
+			if errReload := runtime.ReloadAuths(ctx); errReload != nil {
+				t.Fatal(errReload)
+			}
+			for _, auth := range runtime.CoreManager().List() {
+				t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(auth.ID) })
+			}
+			for _, alias := range []string{"gemini-4-argon", "gemini-4-neon"} {
+				result, errDispatch := runtime.DispatchForAPIKey(ctx, alias, nil, "")
+				if errDispatch != nil {
+					t.Fatalf("dispatch %s: %v", alias, errDispatch)
+				}
+				if want := "agy-" + alias; result.Model != want || !result.ForceMapping || result.OriginalAlias != alias {
+					t.Errorf("dispatch %s: model=%q force_mapping=%t original_alias=%q, want %q with forced mapping to %q", alias, result.Model, result.ForceMapping, result.OriginalAlias, want, alias)
+				}
+				info := result.ModelInfo
+				if tc.levels != nil && (info == nil || info.UserDefined || info.Thinking == nil || !reflect.DeepEqual(info.Thinking.Levels, tc.levels)) {
+					t.Errorf("dispatch %s: model info=%+v, want configured levels %v", alias, info, tc.levels)
+				}
+			}
+		})
+	}
+}
 
 func TestCPAExecutionExportRejectsMalformedCredentialMetadata(t *testing.T) {
 	for _, tc := range []struct {
@@ -133,21 +190,35 @@ api-keys:
   codex:
     - base-url: https://codex.example.test
       connection-pool: {enabled: true, idle-conn-timeout: 300s, max-idle-conns-per-host: 7}
+      models: [{name: codex-model, alias: codex-alias, is-compat: true}]
       keys:
         - api-key: codex-key
+          disable-codex-cloaking: false
           connection-pool: {enabled: false}
+  gemini:
+    - models: [{name: gemini-model, alias: gemini-alias, is-compat: true}]
+      keys: [{api-key: gemini-key}]
   vertex:
     - interactions: true
       models: [{name: gemini-2.5-flash, alias: vertex-model, openapi: false}]
       keys: [{api-key: vertex-key}]
   claude:
-    - keys:
+    - models: [{name: claude-model, alias: claude-alias, is-compat: true}]
+      keys:
         - api-key: claude-key
+          experimental-cch-signing: true
+          rebuild-mid-system-message: true
+          fingerprint-profile: claude-code-cli
           cloak:
+            mode: always
+            strict-mode: true
+            cache-user-id: false
             sensitive-patterns-replace: [{pattern: '^old', replacement: new}]
   openai-compatibility:
     - name: gateway
       base-url: https://gateway.example.test
+      support-prompt-cache-key: true
+      models: [{name: gateway-model, alias: gateway-alias, is-compat: true, use-max-completion-tokens: true}]
       connection-pool: {enabled: true, idle-conn-timeout: 123s, max-idle-conns-per-host: 9}
       keys:
         - api-key: gateway-key
@@ -158,7 +229,7 @@ api-keys:
 		t.Fatal(errImport)
 	}
 	auths, errAuths := repo.ListAuths(ctx)
-	if errAuths != nil || len(auths) != 4 {
+	if errAuths != nil || len(auths) != 5 {
 		t.Fatalf("auths = %d, error = %v", len(auths), errAuths)
 	}
 	for _, auth := range auths {
@@ -177,24 +248,34 @@ api-keys:
 		if _, exists := downstream.Metadata[appconfig.HomeCredentialConfigMetadataKey]; exists {
 			t.Fatal("private credential configuration leaked to CPA")
 		}
+		options := downstream.Metadata["credential_options"].(map[string]any)
+		model := options["models"].([]any)[0].(map[string]any)
+		if auth.Provider != "vertex" && model["is-compat"] != true {
+			t.Fatalf("%s dispatch lost model compatibility", auth.Provider)
+		}
 		switch auth.Provider {
-		case "codex", "gateway":
+		case "codex", "openai-compatible-gateway":
 			pool := downstream.ProxyConnectionPool
 			if pool == nil || pool.Enabled == nil || *pool.Enabled || pool.MaxIdleConnsPerHost == nil {
 				t.Fatalf("%s dispatch pool = %+v", auth.Provider, pool)
 			}
 			wantIdle, wantCount := "300s", 7
-			if auth.Provider == "gateway" {
+			if auth.Provider == "openai-compatible-gateway" {
 				wantIdle, wantCount = "123s", 9
 			}
 			if pool.IdleConnTimeout != wantIdle || *pool.MaxIdleConnsPerHost != wantCount {
 				t.Fatalf("%s lost inherited pool settings: %+v", auth.Provider, pool)
 			}
+			if auth.Provider == "codex" {
+				if options["disable-codex-cloaking"] != false || downstream.Attributes["codex_disable_cloaking"] != "false" {
+					t.Fatal("Codex dispatch lost explicit false cloaking override")
+				}
+			} else if options["support-prompt-cache-key"] != true || model["use-max-completion-tokens"] != true {
+				t.Fatal("compatibility dispatch lost CPA execution options")
+			}
 		case "vertex":
-			options := downstream.Metadata["credential_options"].(map[string]any)
-			model := options["models"].([]any)[0].(map[string]any)
 			if model["openapi"] != false {
-				t.Fatal("nested SDK-only model option was lost")
+				t.Fatal("nested model option was lost")
 			}
 			if downstream.Attributes["interactions"] != "true" {
 				t.Fatal("Vertex dispatch lost Interactions capability")
@@ -202,6 +283,15 @@ api-keys:
 		case "claude":
 			if downstream.Metadata["cloak_sensitive_patterns_replace"] == nil {
 				t.Fatal("Claude dispatch lost regex cloak rules")
+			}
+			for key, want := range map[string]string{
+				"experimental_cch_signing": "true", "rebuild_mid_system_message": "true",
+				"fingerprint_profile": "claude-code-cli", "cloak_mode": "always",
+				"cloak_strict_mode": "true", "cloak_cache_user_id": "false",
+			} {
+				if downstream.Attributes[key] != want {
+					t.Fatalf("Claude dispatch attribute %s = %q, want %q", key, downstream.Attributes[key], want)
+				}
 			}
 		}
 	}
@@ -229,8 +319,21 @@ api-keys:
 	if errCPA != nil {
 		t.Fatal(errCPA)
 	}
-	if !cpa.Client.Codex.EnableApplyPatch || !cfg.Codex.OptimizeMultiAgentV2 || cpa.ShutdownTimeoutSeconds != 20 || cpa.ResponseCompression.Enabled == nil || *cpa.ResponseCompression.Enabled {
+	if !cpa.Client.Codex.EnableApplyPatch || !cpa.Client.Codex.OptimizeMultiAgentV2 || cpa.ShutdownTimeoutSeconds != 20 || cpa.ResponseCompression.Enabled == nil || *cpa.ResponseCompression.Enabled {
 		t.Fatalf("export lost execution options:\n%s", data)
+	}
+	if override := cpa.CodexKey[0].DisableCodexCloaking; override == nil || *override {
+		t.Fatal("export lost explicit false Codex cloaking override")
+	}
+	claude := cpa.ClaudeKey[0]
+	if !claude.ExperimentalCCHSigning || !claude.RebuildMidSystemMessage || claude.FingerprintProfile != "claude-code-cli" ||
+		claude.Cloak == nil || claude.Cloak.Mode != "always" || !claude.Cloak.StrictMode || claude.Cloak.CacheUserID == nil || *claude.Cloak.CacheUserID {
+		t.Fatal("export lost Claude execution options")
+	}
+	compat := cpa.OpenAICompatibility[0]
+	if !cpa.CodexKey[0].Models[0].IsCompat || !cpa.GeminiKey[0].Models[0].IsCompat || !claude.Models[0].IsCompat ||
+		!compat.SupportPromptCacheKey || !compat.Models[0].IsCompat || !compat.Models[0].UseMaxCompletionTokens {
+		t.Fatal("export lost model or compatibility execution options")
 	}
 	if len(cfg.OAuthSettings["codex"]) != 1 || cfg.VertexCompatAPIKey[0].RawConfig["interactions"] != true || len(cfg.ClaudeKey[0].RawConfig["cloak"].(map[string]any)["sensitive-patterns-replace"].([]any)) != 1 {
 		t.Fatal("export lost credential or OAuth options")
@@ -238,11 +341,31 @@ api-keys:
 	if pool := cfg.CodexKey[0].RawConfig["connection-pool"].(map[string]any); pool["enabled"] != false || pool["idle-conn-timeout"] != "300s" {
 		t.Fatalf("export pool = %+v", pool)
 	}
-	if cfg.VertexCompatAPIKey[0].RawConfig["models"].([]any)[0].(map[string]any)["openapi"] != false {
-		t.Fatal("nested SDK-only model option was lost on export")
+	if !cfg.CodexKey[0].Models[0].IsCompat || !cfg.GeminiKey[0].Models[0].IsCompat || !cfg.ClaudeKey[0].Models[0].IsCompat ||
+		!cfg.OpenAICompatibility[0].Models[0].IsCompat || !cfg.OpenAICompatibility[0].Models[0].UseMaxCompletionTokens {
+		t.Fatal("export lost typed model compatibility options")
+	}
+	if openAPI := cfg.VertexCompatAPIKey[0].Models[0].OpenAPI; openAPI == nil || *openAPI {
+		t.Fatal("export lost explicit false model endpoint override")
 	}
 	second := NewRepository(openImportTestSQLite(t))
 	if _, errImport := ImportLocalState(ctx, ImportOptions{ConfigPath: filepath.Join(output, "config.yaml"), Repository: second}); errImport != nil {
 		t.Fatal(errImport)
+	}
+	restored, errRestored := second.ListAuths(ctx)
+	if errRestored != nil || len(restored) != len(auths) {
+		t.Fatalf("reimported auths = %d, error = %v", len(restored), errRestored)
+	}
+	for _, auth := range auths {
+		var match *coreauth.Auth
+		for _, candidate := range restored {
+			if candidate.ID == auth.ID {
+				match = candidate
+				break
+			}
+		}
+		if match == nil || !reflect.DeepEqual(auth.Metadata["credential_options"], match.Metadata["credential_options"]) {
+			t.Fatalf("%s execution options changed after export and reimport", auth.Provider)
+		}
 	}
 }
