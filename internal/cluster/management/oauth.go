@@ -259,11 +259,17 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 	}
 	removeOAuthFieldPatchIdentifierFields(body)
 	removeOAuthFieldPatchConcurrencyFields(body)
+	proxyChanged, errProxy := applyOAuthProxyURLPatch(auth, body)
+	if errProxy != nil {
+		respondError(c, http.StatusBadRequest, "invalid body", errProxy)
+		return
+	}
 	changed, errPatch := applyOAuthFieldPatch(auth, body)
 	if errPatch != nil {
 		respondError(c, http.StatusBadRequest, "invalid body", errPatch)
 		return
 	}
+	changed = changed || proxyChanged
 	policyChanged := concurrencyPatch.MaxInFlight.Set || concurrencyPatch.MaxInFlightByModel.Set
 	if !changed && !policyChanged {
 		respondError(c, http.StatusBadRequest, "no fields to update", nil)
@@ -609,6 +615,29 @@ func authFileName(auth *coreauth.Auth) string {
 // authFileDisplayName returns a stable management-list name for the auth entry.
 func authFileDisplayName(auth *coreauth.Auth) string {
 	return authFileName(auth)
+}
+
+// applyOAuthProxyURLPatch applies the top-level Auth.ProxyURL field from a
+// fields patch. proxy_url lives on the auth record itself (upstream CLIProxyAPI
+// Auth.ProxyURL, issue #1508), not inside Metadata, so it must not flow through
+// applyOAuthFieldPatch's metadata writer. An empty string clears the override
+// and restores the global proxy behavior.
+func applyOAuthProxyURLPatch(auth *coreauth.Auth, body map[string]json.RawMessage) (bool, error) {
+	raw, ok := body["proxy_url"]
+	if !ok {
+		return false, nil
+	}
+	delete(body, "proxy_url")
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return false, fmt.Errorf("proxy_url must be a string")
+	}
+	value = strings.TrimSpace(value)
+	if auth.ProxyURL == value {
+		return false, nil
+	}
+	auth.ProxyURL = value
+	return true, nil
 }
 
 // applyOAuthFieldPatch applies an o auth field patch.
