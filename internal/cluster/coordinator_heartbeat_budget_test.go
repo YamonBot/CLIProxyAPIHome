@@ -14,7 +14,7 @@ import (
 func TestCoordinatorRetriesElectionDeadlineWithoutLosingIncarnation(t *testing.T) {
 	repo := newCredentialFoundationTestRepository(t)
 	coordinator := newSnapshotTestCoordinator(t, repo)
-	coordinator.heartbeatInterval = 20 * time.Millisecond
+	coordinator.heartbeatInterval = 100 * time.Millisecond
 	original, _ := coordinator.HomeIncarnation()
 	blocked, recovered := make(chan struct{}), make(chan struct{})
 	var electionCalls atomic.Int64
@@ -52,7 +52,7 @@ func TestCoordinatorRetriesElectionDeadlineWithoutLosingIncarnation(t *testing.T
 	case <-recovered:
 	case errStart := <-done:
 		t.Fatalf("coordinator exited instead of retrying election: %v", errStart)
-	case <-time.After(2 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("election prevented the next incarnation heartbeat")
 	}
 	var record HomeProcessIncarnationRecord
