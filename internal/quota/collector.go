@@ -3,6 +3,7 @@ package quota
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
@@ -17,6 +18,8 @@ import (
 	"sync"
 	"time"
 
+	sdkgrant "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
+	sdk "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	antigravityauth "github.com/router-for-me/CLIProxyAPIHome/internal/auth/antigravity"
 	coreauth "github.com/router-for-me/CLIProxyAPIHome/internal/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPIHome/internal/cluster"
@@ -50,28 +53,20 @@ const (
 	metaAPIVersionHeader                       = "x-api-version"
 	metaAPIVersionValue                        = "1.0.0"
 	metaMuseUserAgent                          = "muse-code/1.0.2"
-	antigravityCodeAssistURL                   = "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
-	antigravityOAuthTokenURL                   = "https://oauth2.googleapis.com/token"
-	antigravityAICodeScope                     = "https://www.googleapis.com/auth/aicode"
-	antigravityAICodeBaseURL                   = "https://aicode.googleapis.com"
-	antigravityAICodePreprodBaseURL            = "https://preprod-aicode.sandbox.googleapis.com"
-	antigravityAICodeQuotaStatusPath           = "/v1alpha:fetchQuotaStatus"
-	antigravityAICodeLicensesPath              = "/v1alpha:fetchLicenses"
-	antigravityAICodeFlagUseJetskiEndpoint     = "use-aicode-jetski-endpoint"
-	antigravityAICodeFlagUsePreprodEndpoint    = "use-aicode-preprod-endpoint"
-	antigravityAICodeFlagUseFetchLicenses      = "use-aicode-fetch-licenses"
-	antigravityAICodeFlagDarkLaunchQuotaStatus = "dark-launch-aicode-quota-status"
+	antigravityCodeAssistURL                   = sdkgrant.AntigravityModelBaseURLDaily + sdkgrant.AntigravityLoadCodeAssistPath
+	antigravityOAuthTokenURL                   = antigravityauth.OAuthTokenURL
+	antigravityAICodeScope                     = antigravityauth.AICodeScope
+	antigravityAICodeQuotaStatusPath           = sdkgrant.AntigravityAICodeFetchQuotaStatusPath
+	antigravityAICodeLicensesPath              = sdkgrant.AntigravityAICodeFetchLicensesPath
+	antigravityAICodeFlagUseJetskiEndpoint     = sdk.AntigravityAICodeFlagUseJetskiEndpoint
+	antigravityAICodeFlagUsePreprodEndpoint    = sdk.AntigravityAICodeFlagUsePreprodEndpoint
+	antigravityAICodeFlagUseFetchLicenses      = sdk.AntigravityAICodeFlagUseFetchLicenses
+	antigravityAICodeFlagDarkLaunchQuotaStatus = sdk.AntigravityAICodeFlagDarkLaunchQuotaStatus
 	antigravityAICodeTokenSafetyWindow         = 5 * time.Minute
 	antigravityAICodeScopeCooldownPeriod       = antigravityauth.AICodeScopeCooldown
 	antigravityAICodeCacheCapacity             = 1024
 	defaultAntigravityShadowConcurrency        = 4
 )
-
-var defaultAntigravityURLs = []string{
-	"https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
-	"https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary",
-	"https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
-}
 
 type Options struct {
 	Owner                                        string
@@ -96,6 +91,7 @@ type Options struct {
 	AntigravityCodeAssistURL                     string
 	AntigravityAICodeEndpointMode                string
 	AntigravityAICodeEndpointModeProvider        func() string
+	AntigravityUserAgentPlatformProvider         func() string
 	AntigravityAICodeFlagsProvider               func(context.Context, *coreauth.Auth) (map[string]bool, bool)
 	AntigravitySkipRefreshOnTOSViolation         bool
 	AntigravitySkipRefreshOnTOSViolationProvider func() bool
@@ -117,8 +113,6 @@ type Collector struct {
 	repo                           *cluster.Repository
 	options                        Options
 	antigravityAICodeFlagsProvider func(context.Context, *coreauth.Auth) (map[string]bool, bool)
-	aicodeQuotaStatusURLExplicit   bool
-	aicodeLicensesURLExplicit      bool
 	globalSem                      chan struct{}
 	providerSemMu                  sync.Mutex
 	providerSem                    map[string]chan struct{}
@@ -191,25 +185,13 @@ func NewCollector(repo *cluster.Repository, options Options) *Collector {
 	}
 	hasDefaultAntigravityURLs := len(options.AntigravityURLs) == 0
 	if hasDefaultAntigravityURLs {
-		options.AntigravityURLs = append([]string(nil), defaultAntigravityURLs...)
+		options.AntigravityURLs = sdkgrant.AntigravityQuotaSummaryURLs()
 	}
 	if strings.TrimSpace(options.AntigravityCodeAssistURL) == "" && hasDefaultAntigravityURLs {
 		options.AntigravityCodeAssistURL = antigravityCodeAssistURL
 	}
 	if strings.TrimSpace(options.AntigravityOAuthTokenURL) == "" {
 		options.AntigravityOAuthTokenURL = antigravityOAuthTokenURL
-	}
-	hasExplicitAICodeQuotaStatusURL := strings.TrimSpace(options.AntigravityAICodeQuotaStatusURL) != ""
-	hasExplicitAICodeLicensesURL := strings.TrimSpace(options.AntigravityAICodeLicensesURL) != ""
-	aicodeBaseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("AICODE_ENDPOINT_URL")), "/")
-	if aicodeBaseURL == "" {
-		aicodeBaseURL = antigravityAICodeBaseURL
-	}
-	if !hasExplicitAICodeQuotaStatusURL {
-		options.AntigravityAICodeQuotaStatusURL = aicodeBaseURL + antigravityAICodeQuotaStatusPath
-	}
-	if !hasExplicitAICodeLicensesURL {
-		options.AntigravityAICodeLicensesURL = aicodeBaseURL + antigravityAICodeLicensesPath
 	}
 	if options.Now == nil {
 		options.Now = func() time.Time { return time.Now().UTC() }
@@ -228,8 +210,6 @@ func NewCollector(repo *cluster.Repository, options Options) *Collector {
 		repo:                           repo,
 		options:                        options,
 		antigravityAICodeFlagsProvider: options.AntigravityAICodeFlagsProvider,
-		aicodeQuotaStatusURLExplicit:   hasExplicitAICodeQuotaStatusURL,
-		aicodeLicensesURLExplicit:      hasExplicitAICodeLicensesURL,
 		providerSem:                    make(map[string]chan struct{}),
 		onDemandJobs:                   make(map[string]struct{}),
 		aicodeTokenCache:               make(map[string]antigravityAICodeTokenEntry),
@@ -526,6 +506,12 @@ func (c *Collector) collectCredential(ctx context.Context, auth *coreauth.Auth, 
 	if strings.TrimSpace(c.options.HomeID) != "" {
 		input.Runtime = &cluster.QuotaRuntime{HomeID: c.options.HomeID, HomeLabel: c.options.HomeID}
 	}
+	if normalizedQuotaProvider(auth.Provider) == "devin" && auth.Quota.Exceeded && !result.partial && len(result.windows) == 2 &&
+		result.windows[0].Remaining != nil && *result.windows[0].Remaining > 0 &&
+		result.windows[1].Remaining != nil && *result.windows[1].Remaining > 0 {
+		input.DevinRecovery = &cluster.DevinProbeRecovery{StartedAt: now, IdentityVersion: auth.CredentialIdentityVersion,
+			SessionDigest: sha256.Sum256([]byte(coreauth.DevinSessionToken(auth))), Daily: *result.windows[0].Remaining, Weekly: *result.windows[1].Remaining}
+	}
 	updated, errUpsert := c.repo.UpsertQuotaSnapshot(ctx, input)
 	if errUpsert != nil {
 		log.WithError(errUpsert).WithField("credential_id", auth.ID).Warn("quota collector: persist snapshot failed")
@@ -536,15 +522,13 @@ func (c *Collector) collectCredential(ctx context.Context, auth *coreauth.Auth, 
 		log.WithField("credential_id", auth.ID).Debug("quota collector: probe completion ignored after lease loss")
 		return
 	}
-	if updated {
-		log.WithFields(log.Fields{
-			"credential_id": auth.ID,
-			"provider":      normalizedQuotaProvider(auth.Provider),
-			"window_count":  len(result.windows),
-			"partial":       result.partial,
-			"observed_at":   observedAt,
-		}).Debug("quota collector: snapshot persisted")
-	}
+	log.WithFields(log.Fields{
+		"credential_id": auth.ID,
+		"provider":      normalizedQuotaProvider(auth.Provider),
+		"window_count":  len(result.windows),
+		"partial":       result.partial,
+		"observed_at":   observedAt,
+	}).Debug("quota collector: snapshot persisted")
 }
 
 type probeResult struct {
@@ -784,39 +768,14 @@ func (c *Collector) probeHTTPRequest(ctx context.Context, auth *coreauth.Auth, m
 // statuses so protocol-specific callers can classify upstream error reasons
 // without exposing raw upstream error bodies in persisted QuotaCollectionError.
 func (c *Collector) probeHTTPRequestRaw(ctx context.Context, auth *coreauth.Auth, method string, targetURL string, body []byte, headers http.Header) ([]byte, int, http.Header, *probeError) {
-	return c.probeHTTPRequestRawWithOptions(ctx, auth, method, targetURL, body, headers, false, false, true)
-}
-
-// probeHTTPRequestRawHTTP11NoALPNNoRedirect performs probeHTTPRequestRaw over an
-// isolated HTTP/1.1-only no-ALPN transport with automatic redirects disabled.
-func (c *Collector) probeHTTPRequestRawHTTP11NoALPNNoRedirect(ctx context.Context, auth *coreauth.Auth, method string, targetURL string, body []byte, headers http.Header) ([]byte, int, http.Header, *probeError) {
-	return c.probeHTTPRequestRawWithOptions(ctx, auth, method, targetURL, body, headers, true, true, true)
-}
-
-// probeHTTPRequestRawHTTP11NoALPNNoRedirectNoTimeout performs an isolated
-// HTTP/1.1-only no-ALPN no-redirect request bound only to ctx cancellation with
-// no per-request deadline or total client timeout.
-func (c *Collector) probeHTTPRequestRawHTTP11NoALPNNoRedirectNoTimeout(ctx context.Context, auth *coreauth.Auth, method string, targetURL string, body []byte, headers http.Header) ([]byte, int, http.Header, *probeError) {
-	return c.probeHTTPRequestRawWithOptions(ctx, auth, method, targetURL, body, headers, true, true, false)
-}
-
-func (c *Collector) probeHTTPRequestRawWithOptions(ctx context.Context, auth *coreauth.Auth, method string, targetURL string, body []byte, headers http.Header, forceHTTP11NoALPN bool, disableRedirects bool, applyTimeout bool) ([]byte, int, http.Header, *probeError) {
-	requestCtx := ctx
-	if requestCtx == nil {
-		requestCtx = context.Background()
-	}
-	clientTimeout := time.Duration(0)
-	if applyTimeout {
-		var cancel context.CancelFunc
-		requestCtx, cancel = context.WithTimeout(requestCtx, c.options.ProbeTimeout)
-		defer cancel()
-		clientTimeout = c.options.ProbeTimeout
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	var bodyReader io.Reader
 	if len(body) > 0 {
 		bodyReader = bytes.NewReader(body)
 	}
-	req, errRequest := http.NewRequestWithContext(requestCtx, method, targetURL, bodyReader)
+	req, errRequest := http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
 	if errRequest != nil {
 		return nil, 0, nil, &probeError{code: "PROBE_REQUEST_INVALID", message: "Quota probe request could not be created.", retryable: false}
 	}
@@ -825,6 +784,19 @@ func (c *Collector) probeHTTPRequestRawWithOptions(ctx context.Context, auth *co
 			req.Header.Add(key, value)
 		}
 	}
+	return c.sendProbeRequest(auth, req, false, true)
+}
+
+// sendProbeRequest applies Home's proxy, deadline and response limits to a
+// prepared request. Isolated exchanges use HTTP/1.1 without ALPN or redirects.
+func (c *Collector) sendProbeRequest(auth *coreauth.Auth, req *http.Request, isolated, applyTimeout bool) ([]byte, int, http.Header, *probeError) {
+	var clientTimeout time.Duration
+	if applyTimeout {
+		clientTimeout = c.options.ProbeTimeout
+		ctx, cancel := context.WithTimeout(req.Context(), clientTimeout)
+		defer cancel()
+		req = req.WithContext(ctx)
+	}
 	client, errClient := c.options.HTTPClient(auth, clientTimeout)
 	if errClient != nil {
 		return nil, 0, nil, &probeError{code: "PROBE_TRANSPORT_INVALID", message: "Credential proxy configuration is invalid.", retryable: false}
@@ -832,7 +804,7 @@ func (c *Collector) probeHTTPRequestRawWithOptions(ctx context.Context, auth *co
 	// A client factory may share its client across concurrent probes.
 	var requestClient http.Client
 	cleanup := func() {}
-	if forceHTTP11NoALPN {
+	if isolated {
 		requestClient, cleanup = cloneQuotaHTTPClientHTTP11NoALPN(client)
 	} else {
 		requestClient = *client
@@ -841,7 +813,7 @@ func (c *Collector) probeHTTPRequestRawWithOptions(ctx context.Context, auth *co
 	if !applyTimeout {
 		requestClient.Timeout = 0
 	}
-	if disableRedirects {
+	if isolated {
 		requestClient.CheckRedirect = func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}
@@ -958,7 +930,7 @@ func quotaProbeEligible(auth *coreauth.Auth) bool {
 	if auth == nil || strings.TrimSpace(auth.ID) == "" || auth.Disabled || auth.Status == coreauth.StatusDisabled || coreauth.RefreshBlocksDispatch(auth) {
 		return false
 	}
-	if quotaProviderAPIKeyAuth(auth) {
+	if cluster.QuotaCredentialType(auth) == "provider_api_key" {
 		return false
 	}
 	switch normalizedQuotaProvider(auth.Provider) {
@@ -966,48 +938,6 @@ func quotaProbeEligible(auth *coreauth.Auth) bool {
 		return true
 	default:
 		return false
-	}
-}
-
-func quotaProviderAPIKeyAuth(auth *coreauth.Auth) bool {
-	if auth == nil {
-		return false
-	}
-	switch quotaExplicitAuthKind(auth) {
-	case "provider_api_key":
-		return true
-	case "oauth":
-		return false
-	}
-	if auth.Attributes == nil {
-		return false
-	}
-	if strings.HasPrefix(strings.TrimSpace(auth.Attributes["source"]), "config:") {
-		return true
-	}
-	return strings.TrimSpace(auth.Attributes["api_key"]) != "" && quotaMetadataString(auth.Metadata, "type") == ""
-}
-
-func quotaExplicitAuthKind(auth *coreauth.Auth) string {
-	if auth == nil {
-		return ""
-	}
-	value := ""
-	if auth.Attributes != nil {
-		value = strings.TrimSpace(auth.Attributes["auth_kind"])
-	}
-	if value == "" {
-		value = quotaMetadataString(auth.Metadata, "auth_kind")
-	}
-	value = strings.ToLower(strings.TrimSpace(value))
-	value = strings.ReplaceAll(value, "-", "_")
-	switch value {
-	case "apikey", "api_key", "provider_api_key":
-		return "provider_api_key"
-	case "oauth", "oauth2":
-		return "oauth"
-	default:
-		return ""
 	}
 }
 
@@ -1102,6 +1032,15 @@ func cloneQuotaHTTPClientHTTP11NoALPN(client *http.Client) (http.Client, func())
 func quotaAccessToken(auth *coreauth.Auth) string {
 	if auth == nil {
 		return ""
+	}
+	if strings.EqualFold(strings.TrimSpace(auth.Provider), "antigravity") {
+		// Catalog lookups allow a static key fallback. Quota probes require
+		// OAuth even if the credential changed after the lease was claimed.
+		credential := auth.AntigravityCredential()
+		if credential.AuthKind() == sdk.AuthKindAPIKey {
+			return ""
+		}
+		return sdk.AntigravityAccessToken(credential)
 	}
 	if value := quotaMetadataString(auth.Metadata, "access_token", "accessToken"); value != "" {
 		return value

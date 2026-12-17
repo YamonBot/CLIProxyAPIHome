@@ -10,7 +10,7 @@ import (
 func TestCodexOverload503HonorsNestedRetryAfterHeaders(t *testing.T) {
 	body := `{"type":"error","sequence_number":3,"error":{"message":"Our servers are currently overloaded. Please try again later.","type":"service_unavailable_error","param":null,"code":"server_is_overloaded","headers":{"retry-after":"355","retry-after-ms":"355000"}}}`
 
-	res := NewUsageResultWithCode("idx-1", "codex", "gpt-6.2-astra", http.StatusServiceUnavailable, body, "")
+	res := NewUsageResult("idx-1", "codex", "gpt-6.2-astra", http.StatusServiceUnavailable, body)
 	if res.RetryAfter == nil {
 		t.Fatalf("RetryAfter = nil, want 355s")
 	}
@@ -52,7 +52,7 @@ func TestCodexOverload503HonorsNestedRetryAfterHeaders(t *testing.T) {
 func TestCodexOverload503WithoutHeadersFallsBackToOneMinute(t *testing.T) {
 	body := `{"type":"error","error":{"message":"overloaded","type":"service_unavailable_error","code":"server_is_overloaded"}}`
 
-	res := NewUsageResultWithCode("idx-2", "codex", "gpt-6.2-astra", http.StatusServiceUnavailable, body, "")
+	res := NewUsageResult("idx-2", "codex", "gpt-6.2-astra", http.StatusServiceUnavailable, body)
 	if res.RetryAfter != nil {
 		t.Fatalf("RetryAfter = %v, want nil", *res.RetryAfter)
 	}
@@ -88,7 +88,7 @@ func TestCodexOverload503WithoutHeadersFallsBackToOneMinute(t *testing.T) {
 func TestCodexUsageLimit429KeepsResetsInSecondsPrecedence(t *testing.T) {
 	body := `{"error":{"type":"usage_limit_reached","resets_in_seconds":1200,"headers":{"retry-after":"60"}}}`
 
-	res := NewUsageResultWithCode("idx-3", "codex", "gpt-6.2-astra", http.StatusTooManyRequests, body, "")
+	res := NewUsageResult("idx-3", "codex", "gpt-6.2-astra", http.StatusTooManyRequests, body)
 	if res.RetryAfter == nil || *res.RetryAfter != 1200*time.Second {
 		t.Fatalf("RetryAfter = %v, want 1200s", res.RetryAfter)
 	}

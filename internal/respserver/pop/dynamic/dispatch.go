@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	sdk "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPIHome/internal/access"
 	coreauth "github.com/router-for-me/CLIProxyAPIHome/internal/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPIHome/internal/cluster"
@@ -425,7 +426,7 @@ func dispatchPinnedAuthID(jsonArg string) (string, bool) {
 
 func dispatchCredentialPolicy(jsonArg string) (string, error) {
 	policy := strings.TrimSpace(gjson.Get(jsonArg, "credential_policy").String())
-	normalized, okPolicy := coreauth.NormalizeCredentialPolicy(policy)
+	normalized, okPolicy := sdk.NormalizeCredentialPolicy(policy)
 	if !okPolicy {
 		return "", fmt.Errorf("unsupported_credential_policy: unsupported credential policy %q", policy)
 	}
@@ -614,13 +615,14 @@ func buildDispatchErrorJSON(runtime *home.Runtime, errDispatch error) string {
 		}
 		return out
 	}
+	var out string
 	var retryAfterErr interface {
 		ErrorCode() string
 		ErrorMessage() string
 		RetryAfter() *time.Duration
 	}
 	if errors.As(errDispatch, &retryAfterErr) && retryAfterErr != nil {
-		out := "{}"
+		out = "{}"
 		out, _ = sjson.Set(out, "error.type", retryAfterErr.ErrorCode())
 		out, _ = sjson.Set(out, "error.message", retryAfterErr.ErrorMessage())
 		out, _ = sjson.Set(out, "error.retryable", true)
@@ -639,9 +641,18 @@ func buildDispatchErrorJSON(runtime *home.Runtime, errDispatch error) string {
 				out, _ = sjson.Set(out, "error.request_retry", retryLimit)
 			}
 		}
-		return out
+	} else {
+		out = buildErrorJSON(errDispatch.Error())
 	}
-	return buildErrorJSON(errDispatch.Error())
+	var blocked interface {
+		MixedReasons() *sdk.CredentialBlockingSummary
+	}
+	if errors.As(errDispatch, &blocked) {
+		if reasons := blocked.MixedReasons(); reasons != nil {
+			out, _ = sjson.Set(out, "error.blocking_reasons", reasons)
+		}
+	}
+	return out
 }
 
 func concurrencyErrorMessage(errorType string) string {

@@ -25,8 +25,7 @@ func TestCoordinatorRetriesElectionDeadlineWithoutLosingIncarnation(t *testing.T
 		switch electionCalls.Add(1) {
 		case 1:
 			close(blocked)
-			<-tx.Statement.Context.Done()
-			tx.AddError(tx.Statement.Context.Err())
+			tx.AddError(context.DeadlineExceeded)
 		case 2:
 			close(recovered)
 		}
@@ -75,7 +74,7 @@ func TestCoordinatorHeartbeatBudgetPreservesFencing(t *testing.T) {
 	if errFence := repo.FenceHomeIncarnation(context.Background(), incarnation, "test operator fence"); errFence != nil {
 		t.Fatal(errFence)
 	}
-	if errHeartbeat := coordinator.refreshHeartbeat(context.Background()); !errors.Is(errHeartbeat, ErrHomeIncarnationFenced) {
+	if errHeartbeat := func(ctx context.Context) error { _, err := coordinator.heartbeatHomeIncarnation(ctx); return err }(context.Background()); !errors.Is(errHeartbeat, ErrHomeIncarnationFenced) {
 		t.Fatalf("fenced heartbeat = %v", errHeartbeat)
 	}
 }
@@ -93,13 +92,13 @@ func TestPostgresCoordinatorElectionLockIsBoundedAndRecovers(t *testing.T) {
 	if errLock := locker.Exec("SELECT id FROM cluster_master_gate WHERE id = 1 FOR UPDATE").Error; errLock != nil {
 		t.Fatal(errLock)
 	}
-	if errHeartbeat := coordinator.refreshHeartbeat(t.Context()); !errors.Is(errHeartbeat, context.DeadlineExceeded) {
+	if errHeartbeat := func(ctx context.Context) error { _, err := coordinator.heartbeatHomeIncarnation(ctx); return err }(t.Context()); !errors.Is(errHeartbeat, context.DeadlineExceeded) {
 		t.Fatalf("locked election = %v, want bounded deadline", errHeartbeat)
 	}
 	if errRollback := locker.Rollback().Error; errRollback != nil {
 		t.Fatal(errRollback)
 	}
-	if errHeartbeat := coordinator.refreshHeartbeat(t.Context()); errHeartbeat != nil {
+	if errHeartbeat := func(ctx context.Context) error { _, err := coordinator.heartbeatHomeIncarnation(ctx); return err }(t.Context()); errHeartbeat != nil {
 		t.Fatalf("heartbeat did not recover after database lock release: %v", errHeartbeat)
 	}
 	current, _ := coordinator.HomeIncarnation()

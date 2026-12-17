@@ -27,17 +27,10 @@ func markRefreshTestMaster(t *testing.T, repo *Repository, coordinator *Coordina
 	if repo == nil || coordinator == nil {
 		t.Fatal("refresh test master is unavailable")
 	}
-	now := time.Now().UTC()
-	if errCreate := repo.db.Create(&ClusterNodeRecord{
-		IP:         coordinator.node.IP,
-		Port:       coordinator.node.Port,
-		IsMaster:   true,
-		StartedAt:  coordinator.node.StartedAt,
-		LastSeenAt: now,
-	}).Error; errCreate != nil {
-		t.Fatalf("create refresh test master: %v", errCreate)
+	if errInit := coordinator.Initialize(t.Context()); errInit != nil {
+		t.Fatal(errInit)
 	}
-	coordinator.setMaster(true)
+	t.Cleanup(func() { coordinator.setMaster(false) })
 }
 
 func TestNewRefreshControllerStoresForwardTLSConfig(t *testing.T) {
@@ -833,7 +826,10 @@ func TestMergeClusterRefreshOutcomeClearsPreviousBlockForSafeToken(t *testing.T)
 	refreshed := current.Clone()
 	refreshFailure := coreauth.ApplyRefreshFailureState(refreshed, errors.New("proxy connection refused"), now)
 
-	merged := mergeClusterRefreshOutcome(current, base, refreshed, refreshFailure, now)
+	merged, superseded := coreauth.MergeRefreshOutcome(current, base, refreshed, refreshFailure, now)
+	if superseded {
+		t.Fatal("unchanged grant was superseded")
+	}
 
 	if merged.Unavailable || merged.RuntimeRefreshBlocked || coreauth.RefreshBlocksDispatch(merged) || merged.Status != coreauth.StatusActive {
 		t.Fatalf("safe token remained blocked after cluster merge: %#v", merged)
@@ -861,7 +857,10 @@ func TestMergeClusterRefreshOutcomeKeepsEarlierConcurrentExpiryRetry(t *testing.
 	refreshed := base.Clone()
 	refreshFailure := coreauth.ApplyRefreshFailureState(refreshed, errors.New("proxy connection refused"), now)
 
-	merged := mergeClusterRefreshOutcome(current, base, refreshed, refreshFailure, now)
+	merged, superseded := coreauth.MergeRefreshOutcome(current, base, refreshed, refreshFailure, now)
+	if superseded {
+		t.Fatal("unchanged grant was superseded")
+	}
 	wantRetryAt := now.Add(2 * time.Minute)
 
 	if !merged.NextRefreshAfter.Equal(wantRetryAt) {
@@ -897,7 +896,10 @@ func TestMergeClusterRefreshOutcomeBlocksConcurrentlyUnauthorizedToken(t *testin
 	refreshed := base.Clone()
 	refreshFailure := coreauth.ApplyRefreshFailureState(refreshed, errors.New("proxy connection refused"), now)
 
-	merged := mergeClusterRefreshOutcome(current, base, refreshed, refreshFailure, now)
+	merged, superseded := coreauth.MergeRefreshOutcome(current, base, refreshed, refreshFailure, now)
+	if superseded {
+		t.Fatal("unchanged grant was superseded")
+	}
 
 	if !merged.Unavailable || !merged.RuntimeRefreshBlocked || !coreauth.RefreshBlocksDispatch(merged) {
 		t.Fatalf("concurrently unauthorized token remained dispatchable after cluster merge: %#v", merged)
@@ -938,7 +940,10 @@ func TestMergeClusterRefreshOutcomeTerminalFailureClearsPriorRefreshAndQuotaStat
 	}
 	coreauth.ApplyRefreshFailureState(refreshed, terminalErr, now)
 
-	merged := mergeClusterRefreshOutcome(current, base, refreshed, terminalErr, now)
+	merged, superseded := coreauth.MergeRefreshOutcome(current, base, refreshed, terminalErr, now)
+	if superseded {
+		t.Fatal("unchanged grant was superseded")
+	}
 
 	if !merged.Disabled || !merged.Unavailable || merged.Status != coreauth.StatusDisabled {
 		t.Fatalf("terminal refresh state = %#v, want disabled credential", merged)
@@ -1023,7 +1028,10 @@ func TestMergeClusterRefreshOutcomeKeepsConcurrentDetailsAndBlocksDispatch(t *te
 	}
 	refreshed.UpdatedAt = now
 
-	merged := mergeClusterRefreshOutcome(current, base, refreshed, errors.New("provider refresh failed"), now)
+	merged, superseded := coreauth.MergeRefreshOutcome(current, base, refreshed, errors.New("provider refresh failed"), now)
+	if superseded {
+		t.Fatal("unchanged grant was superseded")
+	}
 
 	if merged == nil || !merged.Unavailable || merged.Status != coreauth.StatusError || !merged.NextRetryAfter.Equal(retryAt) || merged.LastError == nil || merged.LastError.Code != "refresh_temporarily_unavailable" {
 		t.Fatalf("merged refresh state = %#v, want blocked refresh acquisition", merged)
@@ -1144,7 +1152,10 @@ func TestMergeClusterRefreshOutcomeClearsTransientBlockWhenRefreshBecomesUnsuppo
 			refreshed := base.Clone()
 			coreauth.ApplyUnsupportedRefreshBackoff(refreshed, now)
 
-			merged := mergeClusterRefreshOutcome(current, base, refreshed, coreauth.ErrRefreshUnsupported, now)
+			merged, superseded := coreauth.MergeRefreshOutcome(current, base, refreshed, coreauth.ErrRefreshUnsupported, now)
+			if superseded {
+				t.Fatal("unchanged grant was superseded")
+			}
 
 			if merged.LastRefreshError == nil || merged.LastRefreshError.Code != "refresh_unsupported" || coreauth.RefreshBlocksDispatch(merged) {
 				t.Fatalf("merged refresh state = %#v, want unsupported refresh-only backoff", merged)
@@ -1169,7 +1180,10 @@ func TestMergeClusterRefreshOutcomeDoesNotClobberConcurrentStateOnCancellation(t
 	refreshed := base.Clone()
 	refreshed.NextRefreshAfter = now.Add(5 * time.Minute)
 
-	merged := mergeClusterRefreshOutcome(current, base, refreshed, context.Canceled, now)
+	merged, superseded := coreauth.MergeRefreshOutcome(current, base, refreshed, context.Canceled, now)
+	if superseded {
+		t.Fatal("unchanged grant was superseded")
+	}
 
 	if merged.Status != current.Status || merged.StatusMessage != current.StatusMessage || merged.Unavailable != current.Unavailable || !merged.NextRetryAfter.Equal(current.NextRetryAfter) || merged.LastError == nil || merged.LastError.Message != current.LastError.Message {
 		t.Fatalf("canceled refresh clobbered concurrent state: got %#v, want %#v", merged, current)
@@ -1233,6 +1247,31 @@ func TestWithAuthRefreshLockSerializesSeparateSQLiteConnections(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatalf("SQLite refresh locks did not finish: %v", ctx.Err())
 		}
+	}
+}
+
+func TestDemotedMasterRejectsLocalRefresh(t *testing.T) {
+	repo := newRefreshTestRepository(t)
+	auth := newInvalidGrantRefreshAuth("demoted-master")
+	if _, errUpsert := repo.UpsertAuth(t.Context(), auth, "register"); errUpsert != nil {
+		t.Fatal(errUpsert)
+	}
+	var calls atomic.Int32
+	runtime := newRefreshTestRuntime(t, repo, auth, refreshRoundTripperFunc(func(*http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return nil, context.Canceled
+	}))
+	c := NewCoordinator(repo, NodeIdentity{IP: "127.0.0.1", Port: 9305}, CoordinatorOptions{})
+	markRefreshTestMaster(t, repo, c)
+	controller := NewRefreshController(c, runtime, repo, nil)
+	c.setMaster(false)
+	master, errLookup := c.CurrentMaster(t.Context())
+	if errLookup != nil || !controller.isSelf(master) {
+		t.Fatalf("missing persisted owner: %v", errLookup)
+	}
+	_, errRefresh := controller.RefreshNowObserved(t.Context(), auth.ID, coreauth.AccessTokenSHA256(auth))
+	if !errors.Is(errRefresh, errRefreshMasterUnavailable) || calls.Load() != 0 {
+		t.Fatalf("demoted refresh: calls=%d error=%v", calls.Load(), errRefresh)
 	}
 }
 

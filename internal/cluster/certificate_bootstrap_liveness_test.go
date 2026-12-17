@@ -33,6 +33,22 @@ func TestCurrentMasterNodeBootstrapLiveness(t *testing.T) {
 			if errCreate := repo.db.Create(&record).Error; errCreate != nil {
 				t.Fatal(errCreate)
 			}
+			if test.master {
+				proc := HomeProcessIncarnationRecord{
+					HomeIP: record.IP, HomePort: record.Port, StartedAt: record.StartedAt,
+					LastSeenAt: record.LastSeenAt, State: HomeIncarnationActive, Capabilities: JSONB(`[]`),
+				}
+				if errProc := repo.db.Create(&proc).Error; errProc != nil {
+					t.Fatal(errProc)
+				}
+				gate := ClusterMasterGateRecord{
+					ID: 1, Term: 1, MasterKey: rebalanceHomeKey(record.incarnation()),
+					LeaseUntil: now.Add(test.timeout - test.age),
+				}
+				if errGate := repo.db.Save(&gate).Error; errGate != nil {
+					t.Fatal(errGate)
+				}
+			}
 			master, errMaster := repo.CurrentMasterNode(ctx)
 			if errMaster != nil {
 				t.Fatal(errMaster)

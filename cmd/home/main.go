@@ -260,13 +260,9 @@ func run() int {
 	clusterRepo = repo
 	nodeCfg := resolveDatabaseNodeConfig(clusterCfg, clusterExists)
 	if importState {
-		stats, errImport := cluster.ImportLocalState(runCtx, cluster.ImportOptions{
-			ConfigPath:           configPath,
-			AuthDir:              authDir,
-			Repository:           repo,
-			OnlyIfEmpty:          importOnlyIfEmpty,
-			NodeHeartbeatTimeout: nodeCfg.HeartbeatTimeout,
-		})
+		importOpts := importOptionsForLocalState(configPath, authDir, repo, nodeCfg.HeartbeatTimeout)
+		importOpts.OnlyIfEmpty = importOnlyIfEmpty
+		stats, errImport := cluster.ImportLocalState(runCtx, importOpts)
 		if errImport != nil {
 			log.Errorf("failed to import local state: %v", errImport)
 			return 1
@@ -456,6 +452,12 @@ func run() int {
 				return ""
 			}
 			return currentConfig.ProxyURL
+		},
+		AntigravityUserAgentPlatformProvider: func() string {
+			if currentConfig := rt.Config(); currentConfig != nil {
+				return currentConfig.Antigravity.UserAgentPlatform
+			}
+			return ""
 		},
 		AntigravityAICodeEndpointModeProvider: func() string {
 			currentConfig := rt.Config()
@@ -1050,6 +1052,16 @@ func collectServeError(ch <-chan error, timeout time.Duration) error {
 		return protocolmux.NormalizeServeError(errServe)
 	case <-timer.C:
 		return nil
+	}
+}
+
+func importOptionsForLocalState(configPath, authDir string, repo *cluster.Repository, nodeHeartbeatTimeout time.Duration) cluster.ImportOptions {
+	return cluster.ImportOptions{
+		ConfigPath:              configPath,
+		AuthDir:                 authDir,
+		Repository:              repo,
+		NodeHeartbeatTimeout:    nodeHeartbeatTimeout,
+		PluginAuthParserFactory: home.NewImportPluginAuthParser,
 	}
 }
 

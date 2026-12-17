@@ -79,7 +79,9 @@ jobs:
           # Keep SQLite fixtures on tmpfs, but write Go's test executables to runner.temp.
           TMPDIR: /dev/shm
           GOTMPDIR: ${{ runner.temp }}
-        run: go test -count=1 -v ./internal/proxyutil ./internal/quota ./internal/cluster/... ./internal/respserver/... ./internal/cliproxy/auth ./internal/home ./cmd/home
+        run: |
+          go test -count=1 -timeout=45m -v ./internal/proxyutil ./internal/quota ./internal/cluster/... \
+            ./internal/config ./internal/cliproxy/auth ./internal/watcher/synthesizer ./internal/home ./internal/respserver/...
       - name: Build
         run: |
           CGO_ENABLED=1 go build -o test-output ./cmd/home

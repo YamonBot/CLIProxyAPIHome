@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/credentials"
 	coreauth "github.com/router-for-me/CLIProxyAPIHome/internal/cliproxy/auth"
 	appconfig "github.com/router-for-me/CLIProxyAPIHome/internal/config"
 	"github.com/router-for-me/CLIProxyAPIHome/internal/modelconfig"
@@ -86,7 +87,7 @@ func applyCredentialConfigToRoot(root map[string]any, auths []*coreauth.Auth, re
 	openAICompat := make(map[string]*credentialOpenAICompatGroup)
 
 	for _, auth := range auths {
-		switch credentialConfigAuthKind(auth) {
+		switch CredentialConfigKey(auth) {
 		case "gemini-api-key", "interactions-api-key":
 			entry, errGemini := credentialGeminiKey(auth)
 			if errGemini != nil {
@@ -183,9 +184,9 @@ func applyCredentialConfigToRoot(root map[string]any, auths []*coreauth.Auth, re
 	return nil
 }
 
-// credentialConfigAuthKind returns the config key represented by an auth record.
-func credentialConfigAuthKind(auth *coreauth.Auth) string {
-	if auth == nil || auth.Attributes == nil {
+// CredentialConfigKey returns the config key represented by an auth record.
+func CredentialConfigKey(auth *coreauth.Auth) string {
+	if !auth.CanExposeConfigKey() || auth.Attributes == nil {
 		return ""
 	}
 	source := strings.TrimSpace(auth.Attributes["source"])
@@ -204,23 +205,12 @@ func credentialConfigAuthKind(auth *coreauth.Auth) string {
 		return "meta-api-key"
 	case auth.Provider == "claude" && strings.HasPrefix(source, "config:claude["):
 		return "claude-api-key"
-	case isOpenAICompatConfigAuth(auth):
+	case auth.Provider != "vertex" && (strings.TrimSpace(auth.Attributes["compat_name"]) != "" ||
+		strings.HasPrefix(source, "config:") && strings.TrimSpace(auth.Attributes["provider_key"]) != ""):
 		return "openai-compatibility"
 	default:
 		return ""
 	}
-}
-
-// isOpenAICompatConfigAuth reports whether auth represents an OpenAI-compatible config entry.
-func isOpenAICompatConfigAuth(auth *coreauth.Auth) bool {
-	if auth == nil || auth.Attributes == nil || auth.Provider == "vertex" {
-		return false
-	}
-	attrs := auth.Attributes
-	if strings.TrimSpace(attrs["compat_name"]) != "" {
-		return true
-	}
-	return strings.HasPrefix(strings.TrimSpace(attrs["source"]), "config:") && strings.TrimSpace(attrs["provider_key"]) != ""
 }
 
 // credentialGeminiKey builds a Gemini key config from an auth record.
@@ -931,7 +921,14 @@ func applyCredentialConfigOptions[T any](auth *coreauth.Auth, value T) (T, error
 	} else if options != nil {
 		// Compatibility for records written before raw credential trees existed.
 		var errRestore error
-		source, errRestore = appconfig.CredentialConfigFromOptions(value, options)
+		family := auth.Provider
+		switch any(&value).(type) {
+		case *appconfig.OpenAICompatibility:
+			family = "openai-compatibility"
+		case *appconfig.OpenAICompatibilityAPIKey:
+			family = "openai-compatibility-key"
+		}
+		source, errRestore = credentials.ConfigFromStoredOptions(family, value, options)
 		if errRestore != nil {
 			return value, fmt.Errorf("restore legacy options for credential %q: %w", auth.ID, errRestore)
 		}
@@ -955,6 +952,9 @@ func applyCredentialConfigOptions[T any](auth *coreauth.Auth, value T) (T, error
 		} else {
 			delete(source, key)
 		}
+	}
+	if appconfig.CredentialUsesDefaultBaseURL(auth.Metadata) {
+		delete(source, "base-url")
 	}
 	if holder, ok := any(&value).(interface{ SetConfigTree(map[string]any) }); ok {
 		holder.SetConfigTree(source)

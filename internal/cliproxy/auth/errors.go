@@ -1,9 +1,6 @@
 package auth
 
-import (
-	"net/http"
-	"strings"
-)
+import sdk "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 
 // UpstreamResponse contains the exact HTTP response returned by a provider.
 type UpstreamResponse struct {
@@ -11,36 +8,20 @@ type UpstreamResponse struct {
 	Body   []byte `json:"body"`
 }
 
-// IsOAuthInvalidatedError reports an upstream statement that the OAuth
-// session itself was invalidated (for example the codex
-// "Encountered invalidated oauth token for user" bearer rejection).
-// Token refresh can keep succeeding while the session is invalidated, so
-// only request-time evidence can detect this state.
-func IsOAuthInvalidatedError(err *Error) bool {
-	if err == nil {
-		return false
-	}
-	if strings.Contains(err.Message, "invalidated oauth token") {
-		return true
-	}
-	return err.Code == "auth_unavailable" && err.HTTPStatus == http.StatusUnauthorized
-}
-
 // ErrorCodeStreamTruncated marks locally synthesized failures for accepted
 // upstream streams that ended without a terminal frame. The public status
 // stays 502, but the credential must not cool because of it.
-const ErrorCodeStreamTruncated = "stream_truncated"
+const ErrorCodeStreamTruncated = sdk.ErrorCodeStreamTruncated
 
 // ErrorCodeRequestScoped marks failures belonging to one downstream request.
 // They must not change credential or model availability.
-const ErrorCodeRequestScoped = "request_scoped"
+const ErrorCodeRequestScoped = sdk.ErrorCodeRequestScoped
 
 // ErrorCodeForceCooldown marks failures that must enforce credential cooldown
 // even when cooling is disabled or the HTTP status is not normally cooled.
-const ErrorCodeForceCooldown = "force_cooldown"
+const ErrorCodeForceCooldown = sdk.ErrorCodeForceCooldown
 
-// ErrorCodeRefreshOutcomeUnknown identifies legacy refresh diagnostics.
-// New failures use the normal transient refresh error and bounded backoff.
+// ErrorCodeRefreshOutcomeUnknown marks a rotation that must be reconciled before dispatch.
 const ErrorCodeRefreshOutcomeUnknown = "refresh_outcome_unknown"
 
 // SchedulerRejectError marks a terminal scheduler response, distinct from an exhausted candidate pool.
@@ -53,6 +34,7 @@ func (e *SchedulerRejectError) Unwrap() error { return &e.cause }
 
 // Error describes an authentication related failure in a provider agnostic format.
 type Error struct {
+	sdk.CredentialBlockingSummary `json:"-"`
 	// Code is a short machine readable identifier.
 	Code string `json:"code,omitempty"`
 	// Message is a human readable description of the failure.
@@ -67,6 +49,7 @@ type Error struct {
 	// scheduling classification.
 	Upstream          *UpstreamResponse `json:"upstream,omitempty"`
 	boundCredentialID string
+	refreshCause      error
 }
 
 // BoundCredentialID identifies the credential fenced by a session affinity error.
@@ -83,7 +66,7 @@ func (e *Error) Error() string {
 	if e.Code == "" {
 		return e.Message
 	}
-	return e.Code + ": " + e.Message
+	return e.Code + ": " + e.Describe(e.Message)
 }
 
 // Is preserves sentinel matching for structured unsupported-refresh errors.

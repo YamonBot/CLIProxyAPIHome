@@ -5,6 +5,9 @@ package registry
 import (
 	"sort"
 	"strings"
+
+	grants "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/modelcatalog"
 )
 
 const (
@@ -24,13 +27,10 @@ const (
 
 // staticModelsJSON mirrors the top-level structure of models.json.
 type staticModelsJSON struct {
+	modelcatalog.CodexPlans[ModelInfo, *ModelInfo]
 	Claude      []*ModelInfo `json:"claude"`
 	Gemini      []*ModelInfo `json:"gemini"`
 	Vertex      []*ModelInfo `json:"vertex"`
-	CodexFree   []*ModelInfo `json:"codex-free"`
-	CodexTeam   []*ModelInfo `json:"codex-team"`
-	CodexPlus   []*ModelInfo `json:"codex-plus"`
-	CodexPro    []*ModelInfo `json:"codex-pro"`
 	Kimi        []*ModelInfo `json:"kimi"`
 	Antigravity []*ModelInfo `json:"antigravity"`
 	XAI         []*ModelInfo `json:"xai"`
@@ -374,8 +374,30 @@ func staticModelDefinitionsByChannel(channel string) ([]*ModelInfo, string) {
 	case "meta", "muse":
 		return data.Meta, "meta"
 	default:
-		return nil, ""
+		return SDKDefaultOAuthModels(channel), channel
 	}
+}
+
+// SDKDefaultOAuthModels adapts independent SDK catalog copies to the Home registry.
+// Providers with a live Home catalog keep that catalog and their local policies.
+func SDKDefaultOAuthModels(provider string) []*ModelInfo {
+	var models []*ModelInfo
+	for _, m := range grants.DefaultOAuthModels(provider) {
+		if m == nil {
+			continue
+		}
+		models = append(models, &ModelInfo{
+			ID: m.ID, Object: m.Object, Created: m.Created, OwnedBy: m.OwnedBy, Type: m.Type,
+			DisplayName: m.DisplayName, Name: m.Name, Version: m.Version, Description: m.Description,
+			InputTokenLimit: m.InputTokenLimit, OutputTokenLimit: m.OutputTokenLimit,
+			SupportedGenerationMethods: m.SupportedGenerationMethods, ContextLength: m.ContextLength,
+			MaxCompletionTokens: m.MaxCompletionTokens, SupportedParameters: m.SupportedParameters,
+			SupportedInputModalities: m.SupportedInputModalities, SupportedOutputModalities: m.SupportedOutputModalities,
+			SupportsDecisions: m.SupportsDecisions, SupportConfigurationUpdate: m.SupportConfigurationUpdate,
+			NativeCapabilities: (*NativeCapabilities)(m.NativeCapabilities), Thinking: (*ThinkingSupport)(m.Thinking),
+		})
+	}
+	return models
 }
 
 // LookupStaticModelInfoByChannel searches one provider-specific static section.

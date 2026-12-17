@@ -2,6 +2,7 @@ package management
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -48,6 +49,23 @@ func TestCertificateBootstrapUsesLiveTarget(t *testing.T) {
 			} {
 				if errCreate := db.Create(&record).Error; errCreate != nil {
 					t.Fatal(errCreate)
+				}
+			}
+			if test.master && !test.masterRetired {
+				startedAt := now.Add(-time.Hour)
+				proc := cluster.HomeProcessIncarnationRecord{
+					HomeIP: "10.52.0.100", HomePort: 8327, StartedAt: startedAt,
+					LastSeenAt: now.Add(-test.masterAge), State: cluster.HomeIncarnationActive, Capabilities: cluster.JSONB(`[]`),
+				}
+				if errProc := db.Create(&proc).Error; errProc != nil {
+					t.Fatal(errProc)
+				}
+				gate := cluster.ClusterMasterGateRecord{
+					ID: 1, Term: 1, MasterKey: fmt.Sprintf("10.52.0.100:8327/%d", startedAt.UnixNano()),
+					LeaseUntil: now.Add(time.Minute - test.masterAge),
+				}
+				if errGate := db.Save(&gate).Error; errGate != nil {
+					t.Fatal(errGate)
 				}
 			}
 			if test.masterRetired {
