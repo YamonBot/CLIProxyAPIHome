@@ -203,6 +203,8 @@ The following v8 routes are derived from `internal/managementhttp/routes_v8.go` 
 | `GET` | `/observability/logs/errors` |
 | `GET` | `/observability/logs/errors/:name` |
 | `GET` | `/observability/logs/requests/:id` |
+| `GET` | `/observability/transaction-details` |
+| `PUT` | `/observability/transaction-details` |
 | `GET` | `/observability/usage/api-keys` |
 | `GET` | `/observability/usage/queue` |
 | `GET` | `/plugin-store-auth` |
@@ -1887,10 +1889,10 @@ Response:
 
 Returns the DB-backed billing policy. `model_source` is `request` by default and may be `request` or `response` (`request` matches the requested/routed model first and falls back to `response_model`; `response` matches `response_model` first and falls back to the request model). `service_tier_source` is `request` by default and may be `request` or `response`. `report_timezone` is a supported IANA timezone and defaults to `UTC`; it is the default calendar timezone for Management Billing reports when a request does not provide a `timezone` override. Changing it affects future report boundaries and grouping only. It does not reprice historical charges, rewrite price snapshots, or change balances. In either tier-source mode, `auto`, `default`, and `standard` match the local Standard price tier.
 
-`allow_unpriced_models` defaults to `false`. While false, dispatch for a user-owned API key fails with `model_not_found` (`model <id> has no configured price`) when no enabled price rule names the requested model for any provider. A rule whose prices are all zero counts as configured, so explicitly free models remain callable. API keys that are not owned by a user are not gated. Set it to `true` to allow unpriced models; their charges are recorded at $0 with `cost_diagnostic: unpriced_model`.
+`allow_unpriced_models` defaults to `true`, including after upgrading from a version that did not enforce the setting. PATCH it to `false` to skip unpriced routes for user-owned API keys, including ACP plugins. Each candidate must have an enabled price rule matching its provider and either the upstream model or the requested alias, regardless of service tier or context band. Price matching ignores thinking suffixes on model IDs and aliases. Unpriced routes do not contribute to cooldown or retry timing. Invalid stored billing settings cause an error rather than restoring defaults. If all candidates are unpriced, dispatch returns `model_not_found` (`model <id> has no configured price`). A rule whose prices are all zero counts as configured, so explicitly free models remain callable. API keys that are not owned by a user are not gated. Set it to `true` to allow unpriced models; their charges are recorded at $0 with `cost_diagnostic: unpriced_model`.
 
 ```json
-{ "model_source": "request", "service_tier_source": "request", "report_timezone": "UTC", "allow_unpriced_models": false }
+{ "model_source": "request", "service_tier_source": "request", "report_timezone": "UTC", "allow_unpriced_models": true }
 ```
 
 ### PATCH `/billing/settings`
@@ -3568,6 +3570,12 @@ Example response:
   }
 ]
 ```
+
+### GET / PUT `/observability/transaction-details`
+
+Use GET to read the cluster-wide per-transaction logging switch. PUT `{"enabled":true,"duration":600}` enables it for 1–86400 seconds (default 600). PUT `{"enabled":false}` disables it. Changes propagate on the next cluster event poll. Restarting a node does not reset the shared expiration.
+
+Both return `{"enabled":true,"effective":false,"expires_at":"2026-12-19T04:00:00Z"}`. `enabled` is the unexpired cluster setting. `effective` also requires global Debug on the responding node. This endpoint never changes Debug. While disabled or expired, `expires_at` is null. Summary and warning policies are unchanged.
 
 ### GET `/observability/logs`
 

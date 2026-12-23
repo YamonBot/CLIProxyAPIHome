@@ -15,11 +15,12 @@ import (
 )
 
 type EventWatcher struct {
-	repo         *Repository
-	lastSeenID   int64
-	hasLastSeen  bool
-	pollInterval time.Duration
-	onEvent      func(context.Context, ClusterEventRecord) error
+	repo           *Repository
+	lastSeenID     int64
+	hasLastSeen    bool
+	detailsPending bool
+	pollInterval   time.Duration
+	onEvent        func(context.Context, ClusterEventRecord) error
 }
 
 // NewEventWatcher creates a new event watcher.
@@ -68,6 +69,9 @@ func (w *EventWatcher) Start(ctx context.Context) error {
 		w.hasLastSeen = true
 	}
 
+	// Load after taking the high-water mark so concurrent changes cannot be missed.
+	w.detailsPending = true
+	w.refreshTransactionDetails(ctx)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -97,12 +101,29 @@ func (w *EventWatcher) poll(ctx context.Context) error {
 		return errEvents
 	}
 	for _, event := range events {
-		if errEvent := w.onEvent(ctx, event); errEvent != nil {
+		if event.Scope == TransactionDetailsEventScope {
+			w.detailsPending = true
+		} else if errEvent := w.onEvent(ctx, event); errEvent != nil {
 			return errEvent
 		}
 		w.lastSeenID = int64(event.ID)
 	}
+	w.refreshTransactionDetails(ctx)
 	return nil
+}
+
+// Coalesce changes and retry diagnostic reads without blocking unrelated events.
+func (w *EventWatcher) refreshTransactionDetails(ctx context.Context) {
+	if !w.detailsPending {
+		return
+	}
+	if _, errRead := w.repo.TransactionDetails(ctx); errRead != nil {
+		if ctx.Err() == nil {
+			log.Warn("cluster transaction details refresh failed; retrying on next poll")
+		}
+		return
+	}
+	w.detailsPending = false
 }
 
 // maxEventID handles a max event id.
